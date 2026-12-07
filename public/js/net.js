@@ -10,13 +10,16 @@ export function createNet() {
     get connected() { return ws && ws.readyState === 1; },
     on(t, f) { (handlers[t] = handlers[t] || []).push(f); },
     emit(t, m) { (handlers[t] || []).forEach(f => f(m)); },
-    async probe() {
+    async probe(onSlow) {
       if (!/^https?:$/.test(location.protocol) && !BASE) return (online = false);
+      // A free Render server sleeps when nobody is playing and takes up to a minute to wake, so wait longer when the server is elsewhere.
+      const slow = onSlow ? setTimeout(onSlow, 3000) : 0;
       try {
-        const c = new AbortController(); const tm = setTimeout(() => c.abort(), 2500);
-        const r = await fetch(BASE + 'api/health', { signal: c.signal, cache: 'no-store' }); clearTimeout(tm);
+        const c = new AbortController(); const tm = setTimeout(() => c.abort(), BASE ? 90000 : 2500);
+        const r = await fetch(BASE + 'api/health', { signal: c.signal, cache: 'no-store' }); clearTimeout(tm); clearTimeout(slow);
         const j = await r.json(); online = !!j.ok;
       } catch { online = false; }
+      clearTimeout(slow);
       return online;
     },
     setToken(t) { token = t; try { t ? localStorage.setItem(TKEY, t) : localStorage.removeItem(TKEY); } catch { } },

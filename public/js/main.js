@@ -707,7 +707,7 @@ async function boot() {
   campus = buildCampus(HALLS); outdoor.add(campus.root);
   loadStep(70, 'Waking up the students…'); spawnNpcs();
   loadStep(85, 'Checking the server…');
-  offline = !(await net.probe());
+  offline = !(await net.probe(() => loadStep(90, 'Waking up the DU server. The first visit after a quiet spell takes up to a minute…')));
   requestAnimationFrame(frame);
   loadStep(100, 'Ready'); setTimeout(() => $('#loading').hidden = true, 250);
   if (!offline && net.token) { try { const r = await net.api('me'); acct = r.user; return afterLogin(r.state); } catch { } }
