@@ -1,0 +1,259 @@
+// DU Life API test suite: positive tests (valid input works) and negative tests (bad input is rejected safely).
+// Run: npm test            (file storage)
+//      TEST_DATABASE_URL=postgres://... npm test   (real Postgres)
+import { spawn } from 'node:child_process';
+import { WebSocket } from 'ws';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import fs from 'node:fs';
+
+const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
+const PORT = 8000 + Math.floor(Math.random() * 900);
+const BASE = `http://localhost:${PORT}/`;
+const ADMIN = 'test-admin-key-123456';
+const DATA = path.join(ROOT, 'server', 'data.test.json');
+let pass = 0, fail = 0; const fails = [];
+let ipN = 10;
+const freshIp = () => `10.0.${Math.floor(ipN / 250)}.${(ipN++ % 250) + 1}`;
+
+function ok(cond, name, extra = '') { if (cond) { pass++; } else { fail++; fails.push(name + (extra ? ` -> ${extra}` : '')); console.log('  FAIL', name, extra); } }
+async function req(p, { body, method, token, headers = {}, ip } = {}) {
+  const r = await fetch(BASE + p, { method: method || (body !== undefined ? 'POST' : 'GET'), headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': ip || freshIp(), ...(token ? { Authorization: 'Bearer ' + token } : {}), ...headers }, body: body !== undefined ? (typeof body === 'string' ? body : JSON.stringify(body)) : undefined });
+  let j = null; try { j = await r.json(); } catch { }
+  return { s: r.status, j: j || {}, h: r.headers };
+}
+const dob = yrs => { const d = new Date(); d.setFullYear(d.getFullYear() - yrs); d.setMonth(0, 1); return d.toISOString().slice(0, 10); };
+let uN = 0;
+async function user(o = {}) {
+  const u = { username: 'u' + Date.now().toString(36) + (uN++), password: 'secret12', name: o.name || 'Tester ' + uN, gender: 'F', dob: dob(21), dept: 'CSC', level: 100, hall: 'VH', room: 'A1', ...o };
+  if (u.gender === 'M' && !o.hall) u.hall = 'RH';
+  if (!o.room) u.room = ['A', 'B', 'C', 'D'][uN % 4] + (1 + (uN % 10));
+  const r = await req('api/register', { body: u });
+  if (r.s !== 200) throw new Error('signup failed: ' + JSON.stringify(r.j));
+  return { ...u, token: r.j.token, id: r.j.user.id, user: r.j.user };
+}
+function sock(token) {
+  return new Promise((res) => {
+    const ws = new WebSocket(`ws://localhost:${PORT}/ws?t=${encodeURIComponent(token || '')}`);
+    const got = []; const waiters = [];
+    ws.on('message', d => { const m = JSON.parse(d); got.push(m); waiters.forEach(w => w()); });
+    ws.on('close', (code) => { ws.closedCode = code; waiters.forEach(w => w()); });
+    ws.on('error', () => { });
+    const api = { ws, got, send: m => ws.send(typeof m === 'string' ? m : JSON.stringify(m)),
+      wait: (pred, ms = 2500) => new Promise(r2 => { const t0 = Date.now(); const chk = () => { const m = got.find(pred); if (m) return r2(m); if (Date.now() - t0 > ms) return r2(null); }; waiters.push(chk); const iv = setInterval(() => { chk(); if (Date.now() - t0 > ms) clearInterval(iv); }, 50); chk(); }),
+      close: () => ws.close() };
+    ws.on('open', () => res(api));
+    ws.on('close', () => res(api));
+  });
+}
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+async function main() {
+  try { fs.unlinkSync(DATA); } catch { }
+  if (process.env.TEST_DATABASE_URL) { // a throwaway test database: start empty every run (never point this at the live database)
+    const { default: pg } = await import('pg'); const c = new pg.Client({ connectionString: process.env.TEST_DATABASE_URL }); await c.connect();
+    await c.query('drop table if exists users, rels, msgs, reports, blocks, tx, posts, likes cascade'); await c.end();
+  }
+  const env = { ...process.env, PORT: String(PORT), ADMIN_KEY: ADMIN, SESSION_SECRET: 'test-secret', CORS_ORIGINS: 'https://du-life.vercel.app,https://du-life-*-excels-projects-7763f24d.vercel.app', DATA_FILE: DATA };
+  delete env.DATABASE_URL; if (process.env.TEST_DATABASE_URL) env.DATABASE_URL = process.env.TEST_DATABASE_URL;
+  const srv = spawn(process.execPath, [path.join(ROOT, 'server', 'server.js')], { env, stdio: ['ignore', 'pipe', 'pipe'] });
+  let srvLog = ''; srv.stdout.on('data', d => srvLog += d); srv.stderr.on('data', d => srvLog += d);
+  let exited = null; srv.on('exit', c => exited = c);
+  for (let i = 0; i < 80; i++) { try { const r = await fetch(BASE + 'api/health'); if (r.ok) break; } catch { } await sleep(150); }
+  console.log(`Testing ${env.DATABASE_URL ? 'Postgres' : 'file'} storage on port ${PORT}`);
+
+  // ---------- health and CORS ----------
+  let r = await req('api/health'); ok(r.s === 200 && r.j.ok, 'P health check');
+  r = await req('api/health', { headers: { Origin: 'https://du-life.vercel.app' } }); ok(r.h.get('access-control-allow-origin') === 'https://du-life.vercel.app', 'P CORS allows the Vercel site');
+  r = await req('api/health', { headers: { Origin: 'https://du-life-abc123-excels-projects-7763f24d.vercel.app' } }); ok(r.h.get('access-control-allow-origin') === 'https://du-life-abc123-excels-projects-7763f24d.vercel.app', 'P CORS allows Vercel preview deployments');
+  r = await req('api/health', { headers: { Origin: 'https://evil.example.com' } }); ok(!r.h.get('access-control-allow-origin'), 'N CORS refuses other sites');
+  r = await req('api/health', { method: 'OPTIONS', headers: { Origin: 'https://du-life.vercel.app' } }); ok(r.s === 204 && /X-Admin-Key/i.test(r.h.get('access-control-allow-headers') || ''), 'P CORS preflight');
+
+  // ---------- register ----------
+  const A = await user({ name: 'Ada Adult' }); ok(!!A.token && A.user.adult === true && !('dob' in A.user), 'P sign up adult (no DOB returned)');
+  const K = await user({ name: 'Kemi Kid', dob: dob(16) }); ok(K.user.adult === false, 'P sign up 16-year-old (not adult)');
+  const B = await user({ name: 'Bayo Boy', gender: 'M', hall: 'GH' }); ok(B.user.hall === 'GH', 'P sign up male in Goodness Hall');
+  const base = { username: 'neg_' + Date.now().toString(36), password: 'secret12', name: 'Neg', gender: 'F', dob: dob(20), dept: 'CSC', level: 100, hall: 'FH', room: 'A2' };
+  const neg = async (name, patch, re) => { const x = await req('api/register', { body: { ...base, ...patch } }); ok(x.s === 400 && (!re || re.test(x.j.error)), 'N register: ' + name, `${x.s} ${x.j.error || ''}`); };
+  await neg('bad username chars', { username: 'bad name!' });
+  await neg('username too short', { username: 'ab' });
+  await neg('short password', { password: '123' });
+  await neg('very long password', { password: 'x'.repeat(5000) });
+  await neg('no display name', { name: ' ' });
+  await neg('invalid gender', { gender: 'X' });
+  await neg('garbage date of birth', { dob: 'not-a-date' });
+  await neg('too young (10)', { dob: dob(10) });
+  await neg('future date of birth', { dob: dob(-2) });
+  for (const d of ['BTG', 'PHY', 'ACT', 'XYZ']) await neg('removed/unknown course ' + d, { dept: d });
+  await neg('girl in a boys hall', { hall: 'RH' });
+  await neg('room E1 does not exist', { room: 'E1' });
+  await neg('room A11 does not exist', { room: 'A11' });
+  await neg('duplicate username (different case)', { username: A.username.toUpperCase() }, /taken/);
+  r = await req('api/register', { body: '{bad json' }); ok(r.s === 400, 'N register: malformed JSON gives 400', String(r.s));
+  // room capacity
+  const room = 'D9'; for (let i = 0; i < 4; i++) await user({ hall: 'LH', room });
+  r = await req('api/register', { body: { ...base, username: 'full_' + Date.now().toString(36), hall: 'LH', room } }); ok(r.s === 400 && /full/.test(r.j.error), 'N register: 5th person in a 4-person room');
+  // rate limit is per player IP, not shared by the whole school behind Render's proxy
+  const ipA = '203.0.113.7';
+  // 40 sign-ups an hour per address (a whole hostel can share one Wi-Fi address), then the 41st is refused.
+  let last, okN = 0; for (let i = 0; i < 41; i++) { last = await req('api/register', { ip: ipA, body: { ...base, username: 'rl' + i + Date.now().toString(36), hall: 'BH', room: ['A', 'B', 'C', 'D'][i % 4] + (Math.floor(i / 4) + 1) } }); if (last.s === 200) okN++; }
+  ok(okN === 40 && last.s === 429, 'N register: 41st sign-up from one address in an hour is limited', `${okN} ok, last ${last.s}`);
+  r = await req('api/register', { ip: '203.0.113.99', body: { ...base, username: 'other' + Date.now().toString(36), hall: 'BH', room: 'B9' } });
+  ok(r.s === 200, 'P register: a different student (different IP) can still sign up', `${r.s} ${r.j.error || ''}`);
+
+  // ---------- login / me ----------
+  r = await req('api/login', { body: { username: A.username, password: 'secret12' } }); ok(r.s === 200 && r.j.token, 'P log in');
+  r = await req('api/login', { body: { username: A.username.toUpperCase(), password: 'secret12' } }); ok(r.s === 200, 'P log in with capital letters in username');
+  r = await req('api/login', { body: { username: A.username, password: 'wrongpass' } }); ok(r.s === 400, 'N log in wrong password');
+  r = await req('api/login', { body: { username: 'nobody_here', password: 'x' } }); ok(r.s === 400, 'N log in unknown user');
+  r = await req('api/login', { body: {} }); ok(r.s === 400, 'N log in empty body');
+  let brute; for (let i = 0; i < 12; i++) brute = await req('api/login', { body: { username: B.username, password: 'guess' + i } });
+  ok(brute.s === 429, 'N log in: password guessing on one account is limited even from many IPs', String(brute.s));
+  r = await req('api/me', { token: A.token }); ok(r.s === 200 && r.j.user.id === A.id, 'P /me with token');
+  r = await req('api/me'); ok(r.s === 401, 'N /me without token');
+  r = await req('api/me', { token: A.token.slice(0, -2) + 'xx' }); ok(r.s === 401, 'N /me with tampered token');
+  r = await req('api/me', { token: 'garbage' }); ok(r.s === 401, 'N /me with garbage token');
+  r = await req('api/me', { token: `${B.id}.${Date.now() + 1e9}.${A.token.split('.')[2]}` }); ok(r.s === 401, 'N /me with forged token for another user');
+
+  // ---------- state / look ----------
+  r = await req('api/state', { method: 'PUT', token: A.token, body: { state: { money: 5000, day: 3 } } }); ok(r.s === 200, 'P save game');
+  r = await req('api/me', { token: A.token }); ok(r.j.state?.money === 5000, 'P load saved game');
+  r = await req('api/look', { method: 'PUT', token: A.token, body: { look: { skin: 3, hair: 2, hc: '#112233', top: '#ff0000', outfit: 'native', gl: 1, ank: 2 } } }); ok(r.s === 200, 'P save look');
+  r = await req('api/look', { method: 'PUT', token: A.token, body: { look: { skin: 'constructor', hc: 'red;background:url(x)', top: '<script>', outfit: 'naked', junk: 'x'.repeat(100000), g: 'M' } } });
+  r = await req('api/user/' + A.id, { token: B.token }); const lk = r.j.user?.look || {};
+  ok(lk.skin === 2 && !('junk' in lk) && lk.hc === '#1b130e' && lk.outfit === 'casual' && lk.g === 'F', 'N look: bad values are cleaned (skin, colours, outfit, gender, junk)', JSON.stringify(lk).slice(0, 120));
+
+  // ---------- profiles ----------
+  r = await req('api/user/' + A.id, { token: B.token }); ok(r.s === 200 && !('room' in r.j.user) && !('dob' in r.j.user), 'P view profile without room number or DOB');
+  r = await req('api/user/abc', { token: B.token }); ok(r.s === 404, 'N profile id "abc" gives 404 not a crash', String(r.s));
+  r = await req('api/user/999999', { token: B.token }); ok(r.s === 404, 'N profile of nobody');
+  const M1 = await user({ hall: 'FH', room: 'C7' }), M2 = await user({ hall: 'FH', room: 'C7' });
+  r = await req('api/user/' + M2.id, { token: M1.token }); ok(r.j.user?.mate === true, 'P roommate flag');
+
+  // ---------- friends ----------
+  r = await req('api/friend', { token: A.token, body: { to: A.id } }); ok(r.s === 400, 'N friend yourself');
+  r = await req('api/friend', { token: A.token, body: { to: 'abc' } }); ok(r.s === 400, 'N friend id "abc"', String(r.s));
+  r = await req('api/friend', { token: A.token, body: { to: 999999 } }); ok(r.s === 400, 'N friend nobody');
+  r = await req('api/friend', { token: A.token, body: { to: B.id } }); ok(r.s === 200 && /sent/.test(r.j.msg), 'P send friend request');
+  r = await req('api/social', { token: B.token }); ok(r.j.incoming?.some(p => p.id === A.id), 'P request shows as incoming');
+  r = await req('api/friend', { token: B.token, body: { to: A.id } }); ok(r.s === 200 && /friends/.test(r.j.msg), 'P accept friend request');
+  r = await req('api/social', { token: A.token }); ok(r.j.friends?.some(p => p.id === B.id), 'P friends list');
+
+  // ---------- realtime ----------
+  const bad = await sock('garbage'); await sleep(300); ok(bad.ws.closedCode === 4001, 'N websocket with bad token is closed', String(bad.ws.closedCode));
+  const wa = await sock(A.token), wb = await sock(B.token);
+  ok(!!(await wa.wait(m => m.t === 'hello')), 'P websocket connects');
+  wa.send({ t: 'join', scene: 'campus', x: 1, z: 2, ry: 0 }); wb.send({ t: 'join', scene: 'campus', x: 3, z: 4, ry: 0 });
+  ok(!!(await wa.wait(m => (m.t === 'p+' && m.p.id === B.id) || (m.t === 'scene' && m.players.some(p => p.id === B.id)))), 'P see another player on campus');
+  wb.send({ t: 'chat', text: 'hello <b>campus</b>' }); const ch = await wa.wait(m => m.t === 'chat');
+  ok(ch && !/[<>]/.test(ch.text), 'P campus chat (HTML stripped)');
+  wa.send({ t: 'dm', to: B.id, text: 'hi Bayo' }); const dm = await wb.wait(m => m.t === 'dm');
+  ok(dm && typeof dm.ts === 'number' && dm.ts > 1e12, 'P private message between friends (time is a number)', JSON.stringify(dm));
+  await sleep(600);
+  wa.send({ t: 'dm', to: K.id, text: 'not friends' }); ok(!!(await wa.wait(m => m.t === 'notice' && /friend/.test(m.text))), 'N private message to a non-friend refused');
+  await sleep(600);
+  for (const junk of ['{not json', JSON.stringify({ t: 'dm', to: 'abc', text: 'x' }), JSON.stringify({ t: 'dm', to: { a: 1 }, text: 'x' }), JSON.stringify({ t: 'join', scene: 'room:VH:Z99' }), JSON.stringify({ t: 'join', scene: '../../etc' }), JSON.stringify({ t: 'pos', x: 'Infinity', z: 1e308, ry: null, a: '<img>' }), JSON.stringify({ t: 'emote', e: { x: 1 } }), JSON.stringify(null), '42']) { wa.send(junk); await sleep(80); }
+  await sleep(500);
+  r = await req('api/health'); ok(r.s === 200 && exited === null, 'N junk websocket messages do not crash the server', srvLog.slice(-300));
+  wa.got.length = 0; wa.send({ t: 'pos', x: 1e9, z: -1e9, ry: 0, a: 'hack' }); const pp = await wb.wait(m => m.t === 'pp' && m.l.some(e => e[0] === A.id), 1500);
+  const e = pp?.l.find(e => e[0] === A.id); ok(e && Math.abs(e[1]) <= 500 && Math.abs(e[2]) <= 500 && e[4] === 'idle', 'N positions are clamped and animation names checked', JSON.stringify(e));
+  const wm1 = await sock(M1.token); wm1.send({ t: 'join', scene: `room:VH:A1` }); ok(!!(await wm1.wait(m => m.t === 'notice' && /not your room/.test(m.text))), 'N cannot join someone else\'s room');
+  wm1.send({ t: 'join', scene: 'room:FH:C7' }); ok(!!(await wm1.wait(m => m.t === 'scene' && m.scene === 'room:FH:C7')), 'P join your own room');
+  const wm2 = await sock(M2.token); wm2.send({ t: 'join', scene: 'room:FH:C7' }); ok(!!(await wm1.wait(m => m.t === 'p+' && m.p.id === M2.id)), 'P roommates see each other in the room');
+  r = await req('api/online', { token: K.token }); const onl = r.j.online || [];
+  ok(onl.some(p => p.id === A.id) && onl.every(p => !/[A-D]\d/.test(p.where)), 'P online list (no room numbers)', JSON.stringify(onl.map(p => p.where)));
+
+  // ---------- conversations ----------
+  r = await req('api/convos', { token: B.token }); ok(r.j.convos?.[0]?.id === A.id && r.j.convos[0].text === 'hi Bayo', 'P conversation list');
+  r = await req('api/dm/' + A.id, { token: B.token }); ok(r.j.msgs?.length === 1, 'P message history');
+  r = await req('api/dm/abc', { token: B.token }); ok(r.s === 200 && Array.isArray(r.j.msgs) && !r.j.msgs.length, 'N message history for id "abc" is empty, not a crash', String(r.s));
+
+  // ---------- dating ----------
+  await req('api/friend', { token: A.token, body: { to: K.id } }); await req('api/friend', { token: K.token, body: { to: A.id } });
+  r = await req('api/date', { token: A.token, body: { to: K.id } }); ok(r.s === 400 && /not available/.test(r.j.error), 'N adult cannot ask out a 16-year-old');
+  r = await req('api/date', { token: K.token, body: { to: A.id } }); ok(r.s === 400 && /18/.test(r.j.error), 'N 16-year-old cannot ask anyone out');
+  const C = await user({ name: 'Chidi', gender: 'M' });
+  r = await req('api/date', { token: A.token, body: { to: C.id } }); ok(r.s === 400 && /friends/.test(r.j.error), 'N cannot ask out a non-friend');
+  r = await req('api/date', { token: A.token, body: { to: B.id } }); ok(r.s === 200, 'P ask out a friend (both adults)');
+  r = await req('api/date', { token: B.token, body: { to: A.id } }); ok(r.s === 200 && /couple/.test(r.j.msg), 'P say yes');
+  await req('api/friend', { token: C.token, body: { to: B.id } }); await req('api/friend', { token: B.token, body: { to: C.id } });
+  r = await req('api/date', { token: C.token, body: { to: B.id } }); ok(r.s === 400 && /taken/.test(r.j.error), 'N cannot ask out someone already taken');
+  wb.got.length = 0; r = await req('api/date/end', { token: C.token, body: { to: B.id } });
+  ok(!(await wb.wait(m => m.t === 'notice' && m.kind === 'dateEnd', 700)), 'N an outsider cannot "end" someone else\'s relationship');
+  r = await req('api/social', { token: A.token }); ok(r.j.partner?.id === B.id, 'P relationship still there after outsider tried to end it');
+
+  // ---------- transfers ----------
+  r = await req('api/transfer', { token: A.token, body: { to: B.id, amount: 2500, note: 'for suya' } }); ok(r.s === 200, 'P send ₦2,500 to a friend');
+  ok(!!(await wb.wait(m => m.t === 'money')), 'P friend is told live');
+  r = await req('api/transfers/claim', { token: B.token, body: {} }); ok(r.j.tx?.length === 1 && r.j.tx[0].amount === 2500 && r.j.tx[0].from === A.name, 'P friend claims the money');
+  r = await req('api/transfers/claim', { token: B.token, body: {} }); ok(r.j.tx?.length === 0, 'N money cannot be claimed twice');
+  for (const [n, body] of [['₦50 (too small)', { to: B.id, amount: 50 }], ['₦600,000 (too big)', { to: B.id, amount: 600000 }], ['amount "abc"', { to: B.id, amount: 'abc' }], ['negative amount', { to: B.id, amount: -5000 }], ['to yourself', { to: A.id, amount: 1000 }], ['to a non-friend', { to: C.id, amount: 1000 }], ['to id "abc"', { to: 'abc', amount: 1000 }]]) {
+    r = await req('api/transfer', { token: A.token, body }); ok(r.s === 400, 'N transfer ' + n, `${r.s} ${r.j.error || ''}`);
+  }
+
+  // ---------- Buzz ----------
+  r = await req('api/posts', { token: A.token, body: { text: 'First post on DU Buzz!' } }); ok(r.s === 200, 'P post on Buzz');
+  ok(!!(await wb.wait(m => m.t === 'post')), 'P others are told about the new post');
+  r = await req('api/posts', { token: A.token, body: { text: 'Second too fast' } }); ok(r.s === 429, 'N posting twice within 30 seconds is limited');
+  r = await req('api/posts', { token: B.token, body: { text: 'x' } }); ok(r.s === 400, 'N one-letter post');
+  r = await req('api/posts', { token: B.token, body: {} }); ok(r.s === 400, 'N empty post');
+  r = await req('api/posts', { token: B.token, body: { text: 'y'.repeat(1000) } }); ok(r.s === 200, 'P very long post is accepted and cut');
+  r = await req('api/posts', { token: C.token }); const posts = r.j.posts || []; const pa = posts.find(p => p.uid === A.id), pb = posts.find(p => p.uid === B.id);
+  ok(pa && pb && pb.text.length === 280, 'P feed lists posts (long one cut to 280)');
+  r = await req(`api/posts/${pa.id}/like`, { token: C.token, body: {} }); r = await req('api/posts', { token: C.token }); ok(r.j.posts.find(p => p.id === pa.id)?.likes === 1 && r.j.posts.find(p => p.id === pa.id)?.liked, 'P like a post');
+  r = await req(`api/posts/${pa.id}/like`, { token: C.token, body: {} }); r = await req('api/posts', { token: C.token }); ok(r.j.posts.find(p => p.id === pa.id)?.likes === 0, 'P unlike a post');
+  r = await req('api/posts/999999/like', { token: C.token, body: {} }); ok(r.s === 404, 'N like a missing post');
+  r = await req('api/posts/abc/like', { token: C.token, body: {} }); ok(r.s === 404, 'N like post "abc" gives 404 not a crash', String(r.s));
+  r = await req(`api/posts/${pa.id}/delete`, { token: C.token, body: {} }); ok(r.s === 403, 'N delete someone else\'s post');
+  r = await req(`api/posts/${pb.id}/delete`, { token: B.token, body: {} }); ok(r.s === 200, 'P delete your own post');
+
+  // ---------- report and block ----------
+  r = await req('api/report', { token: C.token, body: { target: A.id, reason: 'Testing the report button' } }); ok(r.s === 200, 'P report a player');
+  r = await req('api/report', { token: C.token, body: { target: C.id, reason: 'me' } }); ok(r.s === 400, 'N report yourself', String(r.s));
+  r = await req('api/report', { token: C.token, body: { target: 'abc' } }); ok(r.s === 400, 'N report id "abc"', String(r.s));
+  r = await req('api/report', { token: C.token, body: { target: 999999 } }); ok(r.s === 400, 'N report nobody', String(r.s));
+  let spam; for (let i = 0; i < 12; i++) spam = await req('api/report', { token: K.token, body: { target: C.id, reason: 'spam ' + i } });
+  ok(spam.s === 429 || spam.s === 400, 'N report spam is limited', String(spam.s));
+  r = await req('api/block', { token: C.token, body: { target: C.id } }); ok(r.s === 400, 'N block yourself', String(r.s));
+  r = await req('api/block', { token: C.token, body: { target: 'abc' } }); ok(r.s === 400, 'N block id "abc"', String(r.s));
+  r = await req('api/block', { token: C.token, body: { target: B.id } }); ok(r.s === 200, 'P block a player');
+  r = await req('api/social', { token: C.token }); ok(!r.j.friends?.some(p => p.id === B.id), 'P blocking ends the friendship');
+  r = await req('api/friend', { token: B.token, body: { to: C.id } }); ok(r.s === 400, 'N blocked player cannot send a friend request');
+  r = await req('api/posts', { body: { text: 'From Bayo after block' }, token: B.token }); await sleep(50);
+  r = await req('api/posts', { token: C.token }); ok(!r.j.posts.some(p => p.uid === B.id), 'P blocked player\'s posts are hidden');
+
+  // ---------- admin ----------
+  r = await req('api/admin/summary'); ok(r.s === 403, 'N admin with no key');
+  r = await req('api/admin/summary', { headers: { 'X-Admin-Key': 'wrong' } }); ok(r.s === 403, 'N admin with wrong key');
+  r = await req('api/admin/reports?key=' + ADMIN); ok(r.s === 403, 'N admin key in the URL is not accepted');
+  const ah = { 'X-Admin-Key': ADMIN };
+  r = await req('api/admin/summary', { headers: ah }); ok(r.s === 200 && r.j.users >= 10, 'P admin summary');
+  r = await req('api/admin/reports', { headers: ah }); const rep = r.j.reports?.find(x => x.target.id === A.id); ok(rep && rep.from.id === C.id && !rep.resolved, 'P admin sees the report');
+  r = await req(`api/admin/reports/${rep.id}/resolve`, { headers: ah, body: {} }); r = await req('api/admin/reports', { headers: ah }); ok(r.j.reports.find(x => x.id === rep.id)?.resolved, 'P admin resolves a report');
+  r = await req('api/admin/reports/abc/resolve', { headers: ah, body: {} }); ok(r.s === 404, 'N resolve report "abc" gives 404 not a crash', String(r.s));
+  r = await req('api/admin/users?q=' + encodeURIComponent(C.username), { headers: ah }); ok(r.j.users?.length === 1 && r.j.users[0].id === C.id, 'P admin finds a player');
+  r = await req('api/admin/users?q=%25', { headers: ah }); ok(r.s === 200, 'P admin search with odd characters');
+  r = await req('api/admin/ban', { headers: ah, body: { id: 'abc' } }); ok(r.s === 404, 'N ban id "abc" gives 404 not a crash', String(r.s));
+  const wc = await sock(C.token); await wc.wait(m => m.t === 'hello');
+  r = await req('api/admin/ban', { headers: ah, body: { id: C.id } }); ok(r.s === 200, 'P admin bans a player'); await sleep(300);
+  ok(wc.ws.closedCode === 4003, 'P banned player is disconnected with the "banned" code', String(wc.ws.closedCode));
+  r = await req('api/login', { body: { username: C.username, password: 'secret12' } }); ok(r.s === 403, 'N banned player cannot log in');
+  r = await req('api/me', { token: C.token }); ok(r.s === 403, 'N banned player\'s old token stops working');
+  r = await req('api/admin/ban', { headers: ah, body: { id: C.id, on: false } }); r = await req('api/login', { body: { username: C.username, password: 'secret12' } }); ok(r.s === 200, 'P unbanned player can log in again');
+  r = await req('api/admin/posts', { headers: ah }); const ap = r.j.posts?.[0]; ok(!!ap, 'P admin lists Buzz posts');
+  r = await req(`api/admin/posts/${ap.id}/delete`, { headers: ah, body: {} }); r = await req('api/admin/posts', { headers: ah }); ok(!r.j.posts.some(p => p.id === ap.id), 'P admin deletes a post');
+  const bip = '198.51.100.5'; let lock; for (let i = 0; i < 10; i++) lock = await req('api/admin/summary', { ip: bip, headers: { 'X-Admin-Key': 'nope' + i } });
+  ok(lock.s === 429, 'N guessing the admin key is locked out', String(lock.s));
+
+  // ---------- static files ----------
+  r = await fetch(BASE + 'server/server.js'); ok(r.status === 404, 'N server code is not downloadable');
+  r = await fetch(BASE + 'admin.html'); ok(r.status === 200, 'P admin page is served');
+
+  r = await req('api/health'); ok(r.s === 200 && exited === null, 'P server is still running at the end');
+  [wa, wb, wm1, wm2, wc].forEach(s => s.close());
+  srv.kill(); try { fs.unlinkSync(DATA); } catch { }
+  console.log(`\n${pass} passed, ${fail} failed`);
+  if (fail) { console.log('\nFailures:\n - ' + fails.join('\n - ')); if (/Error/.test(srvLog)) console.log('\nServer log tail:\n' + srvLog.slice(-1500)); }
+  process.exit(fail ? 1 : 0);
+}
+main().catch(e => { console.error(e); process.exit(2); });

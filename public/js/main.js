@@ -331,7 +331,7 @@ function authScreen(tab = 'login') {
   <p class="fine">Fan-made game. Not an official Dominion University product. Be kind: reports and blocks are reviewed.</p></div>`);
   $('#screen').querySelectorAll('[data-tab]').forEach(b => b.onclick = () => authScreen(b.dataset.tab));
   const f = $('#af');
-  if (on && tab === 'login') f.onsubmit = async e => { e.preventDefault(); try { const r = await net.api('login', { username: $('#aU').value, password: $('#aP').value }); net.setToken(r.token); acct = r.user; afterLogin(r.state); } catch (er) { $('#aErr').textContent = er.message; } };
+  if (on && tab === 'login') f.onsubmit = async e => { e.preventDefault(); const b = f.querySelector('[type=submit]'); if (b.disabled) return; b.disabled = true; $('#aErr').textContent = ''; try { const r = await net.api('login', { username: $('#aU').value.trim(), password: $('#aP').value }); net.setToken(r.token); try { localStorage.setItem('dulife_known', '1'); } catch { } acct = r.user; afterLogin(r.state); } catch (er) { $('#aErr').textContent = er.message; b.disabled = false; } };
   else wireSignup(on);
 }
 function signupFields(on) {
@@ -362,8 +362,9 @@ function wireSignup(on) {
     if (a.name.length < 2) { err.textContent = 'Enter a display name.'; return; }
     const look = { g: a.gender, skin: 2, hair: 0, hc: '#1b130e', top: TOPS[0], outfit: 'corporate', gl: 0, ank: 0 };
     if (on) {
-      try { const r = await net.api('register', { ...a, username: $('#sU').value, password: $('#sP').value, code: $('#sC').value, look }); net.setToken(r.token); acct = r.user; acct.look = look; creatorScreen(); }
-      catch (er) { err.textContent = er.message; }
+      const btn = $('#af [type=submit]'); if (btn.disabled) return; btn.disabled = true;
+      try { const r = await net.api('register', { ...a, username: $('#sU').value.trim(), password: $('#sP').value, code: $('#sC').value.trim(), look }); net.setToken(r.token); try { localStorage.setItem('dulife_known', '1'); } catch { } acct = r.user; acct.look = look; creatorScreen(); }
+      catch (er) { err.textContent = er.message; btn.disabled = false; if (/full/.test(er.message)) fillRooms(); }
     } else { acct = { id: 1, ...a, look, adult: age >= 18 }; creatorScreen(); }
   };
 }
@@ -522,7 +523,18 @@ net.on('notice', m => {
   loadSocial().then(() => pad.refreshPeople());
 });
 net.on('hello', m => chatLine('', `Connected. ${m.online} student${m.online === 1 ? '' : 's'} online.`, true));
-net.on('kicked', c => modal({ t: c === 4002 ? 'Opened somewhere else' : 'Please log in again', x: c === 4002 ? 'Your account was opened in another tab or device.' : 'Your session ended.', ch: [{ l: 'Reload', f: () => location.reload() }] }));
+let kickedShown = false;
+function kicked(c) {
+  if (kickedShown) return; kickedShown = true; playing = false;
+  const T = { 4002: ['Opened somewhere else', 'Your account was opened in another tab or device. Only one can play at a time.'], 4003: ['Account banned', 'This account has been banned for breaking the rules. If you think this is a mistake, contact the game admin.'], 401: ['Please log in again', 'Your login has expired. Log in again to keep playing. Your progress up to your last save is safe.'] };
+  const [t, x] = T[c] || T[401];
+  if (c === 4003 || c === 403) net.setToken(null);
+  modal({ k: 'DU Life', t: c === 403 ? T[4003][0] : t, x: c === 403 ? T[4003][1] : x, ch: [{ l: c === 4002 ? 'Play here instead' : 'OK', f: () => location.reload() }] });
+}
+net.on('kicked', kicked);
+// Any server request that fails without its own error handling still tells the player what went wrong.
+addEventListener('unhandledrejection', e => { const m = e.reason?.message; if (m && playing && e.reason?.status !== undefined) { e.preventDefault(); toast(m, 'bad'); } });
+net.on('authLost', c => { if (playing) kicked(c === 403 ? 403 : 401); });
 net.on('open', () => { if (playing) net.send({ t: 'join', scene: sceneId, x: playerPos.x, z: playerPos.z, ry: playerRy }); });
 
 /* ================= input ================= */
@@ -713,9 +725,9 @@ async function boot() {
   loadStep(100, 'Ready'); setTimeout(() => $('#loading').hidden = true, 250);
   if (!offline && net.token) { try { const r = await net.api('me'); acct = r.user; return afterLogin(r.state); } catch { } }
   if (offline) { try { const l = JSON.parse(localStorage.getItem(LKEY) || 'null'); if (l?.acct && l?.state && !l.state.done) { acct = l.acct; return startGame(l.state, false); } } catch { } }
-  authScreen(net.token ? 'login' : 'signup');
+  authScreen(net.token || (() => { try { return localStorage.getItem('dulife_known'); } catch { return null; } })() ? 'login' : 'signup');
 }
 try { if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) navigator.serviceWorker.register('sw.js').catch(() => { }); } catch { }
-if (/debug/.test(location.search)) window.__go = (id, h) => { if (h != null) S.hour = h; return goScene(id); };
+if (/debug/.test(location.search)) { window.__go = (id, h) => { if (h != null) S.hour = h; return goScene(id); }; window.__game = () => ({ S, sim, acct, offline, sceneId, playing }); }
 window.__dbg = () => ({ cam: camera.position.toArray().map(v => +v.toFixed(2)), p: playerPos.toArray(), scene: sceneId, inter: !!inter, kids: inter ? inter.group.children.length : 0, dist: cam.dist, yaw: cam.yaw, pitch: cam.pitch, outdoor: outdoor.visible });
 boot();

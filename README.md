@@ -55,6 +55,19 @@ Open `https://du-life.vercel.app/admin.html` and enter the `ADMIN_KEY` from Rend
 
 The key is sent in a header, never in the link, and stays only in that browser tab. Eight wrong keys in 15 minutes locks the page for that network for 15 minutes. To change the key, edit `ADMIN_KEY` on Render; the old one stops working after the redeploy.
 
+## Tests
+
+`npm test` starts a private copy of the server and runs 134 automated checks against the API and the live connection:
+
+- **Positive tests** check that valid actions work: signing up, logging in, saving, friends, messages, dating between adults, transfers, Buzz, the admin tools.
+- **Negative tests** check that bad or harmful input is refused cleanly without crashing the server: wrong passwords, ids like "abc", minors and dating, money to non-friends, someone else's room, junk WebSocket messages, guessing the admin key.
+
+To run the same checks against Postgres, point `TEST_DATABASE_URL` at an empty throwaway database (never the live one, the tests wipe it):
+
+```bash
+TEST_DATABASE_URL=postgres://user:pass@localhost:5432/dulife_test npm test
+```
+
 ## Change things
 
 - **Halls and rooms:** `public/js/config.js` → `HALLS` (Rehoboth and Goodness for boys; Faith, Bishop, Landmark and Victory for girls) and `ROOM_BLOCKS` / `ROOMS_PER_BLOCK` (rooms are written like A1, B4, D2).

@@ -14,6 +14,20 @@ const PORT = process.env.PORT || 8080;
 const SECRET = process.env.SESSION_SECRET || (() => { console.warn('SESSION_SECRET not set: using a random one (everyone is logged out on restart).'); return crypto.randomBytes(32).toString('hex'); })();
 const SIGNUP_CODE = process.env.SIGNUP_CODE || '';
 const ADMIN_KEY = process.env.ADMIN_KEY || '';
+// Limits are generous because a whole campus can share one Wi-Fi address.
+const LIMITS = { signupsPerIp: 40, signupTriesPerIp: 120, loginFailsPerIp: 100, loginFailsPerUser: 10, reportsPerHour: 10, adminFails: 8 };
+const ANIMS = ['idle', 'walk', 'run', 'sit', 'sleep', 'wave', 'dance', 'study'];
+const EMOTES = ['wave', 'dance'];
+const OUTFITS = ['corporate', 'casual', 'native'];
+// A positive whole number, or 0 for anything else ("abc", -1, 1.5, objects).
+const int = v => { const n = Number(v); return Number.isSafeInteger(n) && n > 0 ? n : 0; };
+const HEX = /^#[0-9a-f]{6}$/i;
+const cleanLook = (l, gender) => {
+  l = l && typeof l === 'object' ? l : {};
+  const n = (v, max, d) => Number.isInteger(+v) && +v >= 0 && +v <= max ? +v : d;
+  return { g: gender, skin: n(l.skin, 4, 2), hair: n(l.hair, 4, 0), hc: HEX.test(l.hc) ? l.hc : '#1b130e', top: HEX.test(l.top) ? l.top : '#2f6fde', outfit: OUTFITS.includes(l.outfit) ? l.outfit : 'casual', gl: l.gl ? 1 : 0, ank: n(l.ank, 7, 0) };
+};
+process.on('unhandledRejection', e => console.error('Unhandled error:', e));
 
 /* ---------------- storage ---------------- */
 function fileStore(file) {
@@ -25,7 +39,7 @@ function fileStore(file) {
   return {
     async createUser(u) { u.id = d.seq++; d.users.push(u); save(); return u; },
     async userByName(n) { return d.users.find(u => u.uname === n) || null; },
-    async userById(id) { return d.users.find(u => u.id === id) || null; },
+    async userById(id) { return int(id) ? d.users.find(u => u.id === int(id)) || null : null; },
     async updateUser(id, f) { const u = d.users.find(x => x.id === id); if (u) Object.assign(u, f); save(); },
     async roomMates(hall, room) { return d.users.filter(u => u.hall === hall && u.room === room); },
     async roomCounts(hall) { const c = {}; for (const u of d.users) if (u.hall === hall) c[u.room] = (c[u.room] || 0) + 1; return c; },
@@ -47,7 +61,7 @@ function fileStore(file) {
     async claimTx(dst) { const l = d.tx.filter(t => t.dst === dst && !t.claimed); l.forEach(t => t.claimed = true); if (l.length) save(); return l; },
     async addPost(uid, name, text) { const p = { id: d.pseq++, uid, name, text, ts: Date.now() }; d.posts.push(p); if (d.posts.length > 3000) d.posts.splice(0, 500); save(); return p; },
     async posts(me, before) { const l = d.posts.filter(p => !before || p.id < before).slice(-40).reverse(); return l.map(p => ({ ...p, likes: d.likes.filter(x => x.pid === p.id).length, liked: d.likes.some(x => x.pid === p.id && x.uid === me) })); },
-    async post(id) { return d.posts.find(p => p.id === id) || null; },
+    async post(id) { return int(id) ? d.posts.find(p => p.id === int(id)) || null : null; },
     async delPost(id) { d.posts = d.posts.filter(p => p.id !== id); d.likes = d.likes.filter(x => x.pid !== id); save(); },
     async toggleLike(pid, uid) { const i = d.likes.findIndex(x => x.pid === pid && x.uid === uid); if (i >= 0) d.likes.splice(i, 1); else d.likes.push({ pid, uid }); save(); }
   };
@@ -73,7 +87,7 @@ async function pgStore(url) {
   return {
     async createUser(u) { const r = await q('insert into users(uname,name,pass,gender,dob,dept,level,hall,room,look,state,created) values($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) returning id', [u.uname, u.name, u.pass, u.gender, u.dob, u.dept, u.level, u.hall, u.room, u.look, u.state, u.created]); u.id = r[0].id; return u; },
     async userByName(n) { return (await q('select * from users where uname=$1', [n]))[0] || null; },
-    async userById(id) { return (await q('select * from users where id=$1', [id]))[0] || null; },
+    async userById(id) { return int(id) ? (await q('select * from users where id=$1', [int(id)]))[0] || null : null; },
     async updateUser(id, f) { const k = Object.keys(f); if (!k.length) return; await q(`update users set ${k.map((x, i) => `${x}=$${i + 2}`).join(',')} where id=$1`, [id, ...k.map(x => f[x])]); },
     async roomMates(hall, room) { return q('select * from users where hall=$1 and room=$2', [hall, room]); },
     async roomCounts(hall) { const r = await q('select room, count(*)::int n from users where hall=$1 group by room', [hall]); const c = {}; r.forEach(x => c[x.room] = x.n); return c; },
@@ -95,34 +109,38 @@ async function pgStore(url) {
     async claimTx(dst) { return q('update tx set claimed=true where dst=$1 and claimed=false returning *', [dst]); },
     async addPost(uid, name, text) { return (await q('insert into posts(uid,name,text,ts) values($1,$2,$3,$4) returning *', [uid, name, text, Date.now()]))[0]; },
     async posts(me, before) { return q(`select p.*, (select count(*)::int from likes l where l.pid=p.id) likes, exists(select 1 from likes l where l.pid=p.id and l.uid=$1) liked from posts p ${before ? 'where p.id < $2' : ''} order by p.id desc limit 40`, before ? [me, before] : [me]); },
-    async post(id) { return (await q('select * from posts where id=$1', [id]))[0] || null; },
+    async post(id) { return int(id) ? (await q('select * from posts where id=$1', [int(id)]))[0] || null : null; },
     async delPost(id) { await q('delete from likes where pid=$1', [id]); await q('delete from posts where id=$1', [id]); },
     async toggleLike(pid, uid) { const r = await q('delete from likes where pid=$1 and uid=$2 returning pid', [pid, uid]); if (!r.length) await q('insert into likes(pid,uid) values($1,$2) on conflict do nothing', [pid, uid]); }
   };
 }
-const store = process.env.DATABASE_URL ? await pgStore(process.env.DATABASE_URL) : fileStore(path.join(DIR, 'data.json'));
+const store = process.env.DATABASE_URL ? await pgStore(process.env.DATABASE_URL) : fileStore(process.env.DATA_FILE || path.join(DIR, 'data.json'));
 
 /* ---------------- auth helpers ---------------- */
 const hashPw = (pw, salt = crypto.randomBytes(16).toString('hex')) => salt + ':' + crypto.scryptSync(pw, salt, 32).toString('hex');
 const checkPw = (pw, stored) => { const [salt, h] = String(stored).split(':'); const a = Buffer.from(hashPw(pw, salt).split(':')[1], 'hex'), b = Buffer.from(h || '', 'hex'); return a.length === b.length && crypto.timingSafeEqual(a, b); };
 const sign = s => crypto.createHmac('sha256', SECRET).update(s).digest('base64url');
 const makeToken = id => { const p = `${id}.${Date.now() + 1000 * 60 * 60 * 24 * 60}`; return p + '.' + sign(p); };
-function readToken(t) { if (!t) return null; const i = t.lastIndexOf('.'); const p = t.slice(0, i); if (sign(p) !== t.slice(i + 1)) return null; const [id, exp] = p.split('.').map(Number); return exp > Date.now() ? id : null; }
+function readToken(t) { t = String(t || ''); const i = t.lastIndexOf('.'); if (i < 1) return null; const p = t.slice(0, i), a = Buffer.from(sign(p)), b = Buffer.from(t.slice(i + 1)); if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null; const [id, exp] = p.split('.').map(Number); return exp > Date.now() ? int(id) || null : null; }
 // pub() is what other players may see: no date of birth and no room number.
-const pub = u => ({ id: u.id, name: u.name, gender: u.gender, dept: u.dept, level: u.level, hall: u.hall, look: typeof u.look === 'string' ? JSON.parse(u.look) : u.look });
+const pub = u => ({ id: u.id, name: u.name, gender: u.gender, dept: u.dept, level: u.level, hall: u.hall, look: cleanLook(typeof u.look === 'string' ? JSON.parse(u.look || '{}') : u.look, u.gender) });
 const me = u => ({ ...pub(u), room: u.room, adult: ageFrom(u.dob) >= 18 });
 const clean = (s, n) => String(s || '').replace(/[\u0000-\u001f<>]/g, '').trim().slice(0, n);
 
 /* ---------------- http ---------------- */
 const app = express();
+// Allowed sites, e.g. "https://du-life.vercel.app,https://du-life-*-excels-projects-7763f24d.vercel.app". A * matches one name part.
+const ORIGINS = (process.env.CORS_ORIGINS || '*').split(',').map(s => s.trim()).filter(Boolean).map(s => s === '*' ? /^.*$/ : new RegExp('^' + s.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '[a-z0-9-]+') + '$', 'i'));
+// The player's own address. Render sits behind a proxy, so the socket address would be the same for everyone.
+const ipOf = req => String(req.headers['cf-connecting-ip'] || req.headers['true-client-ip'] || (req.headers['x-forwarded-for'] || '').split(',')[0] || req.socket.remoteAddress || '').trim();
 app.use((req, res, next) => {
-  const allow = (process.env.CORS_ORIGINS || '*').split(',').map(s => s.trim());
   const o = req.headers.origin;
-  if (o && (allow.includes('*') || allow.includes(o))) { res.setHeader('Access-Control-Allow-Origin', o); res.setHeader('Vary', 'Origin'); res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Admin-Key'); res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, OPTIONS'); res.setHeader('Access-Control-Max-Age', '86400'); }
+  if (o && ORIGINS.some(r => r.test(o))) { res.setHeader('Access-Control-Allow-Origin', o); res.setHeader('Vary', 'Origin'); res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Admin-Key'); res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, OPTIONS'); res.setHeader('Access-Control-Max-Age', '86400'); }
   if (req.method === 'OPTIONS') return res.status(204).end();
   next();
 });
 app.use(express.json({ limit: '300kb' }));
+app.use((err, req, res, next) => err ? res.status(err.status || 400).json({ error: 'Bad request.' }) : next());
 app.use((req, res, next) => { res.setHeader('X-Content-Type-Options', 'nosniff'); next(); });
 const wrap = f => (req, res) => f(req, res).catch(e => { console.error(e); res.status(500).json({ error: 'Server error' }); });
 const auth = f => wrap(async (req, res) => {
@@ -133,40 +151,46 @@ const auth = f => wrap(async (req, res) => {
   req.u = u; return f(req, res);
 });
 const hits = new Map();
+// limited() records a hit and says whether the limit is passed; over() only checks.
 function limited(key, n, ms) { const now = Date.now(); const a = (hits.get(key) || []).filter(t => now - t < ms); a.push(now); hits.set(key, a); return a.length > n; }
+function over(key, n, ms) { const now = Date.now(); return (hits.get(key) || []).filter(t => now - t < ms).length >= n; }
+setInterval(() => { const now = Date.now(); for (const [k, a] of hits) if (!a.length || now - a[a.length - 1] > 3600e3) hits.delete(k); }, 600e3).unref();
 
 app.get('/api/health', (req, res) => res.json({ ok: true, online: clients.size }));
 app.get('/api/rooms/:hall', wrap(async (req, res) => { if (!HALLS.some(h => h.id === req.params.hall)) return res.status(404).json({}); res.json({ cap: ROOM_CAP, rooms: ROOMS, counts: await store.roomCounts(req.params.hall) }); }));
 app.post('/api/register', wrap(async (req, res) => {
-  if (limited('reg' + req.ip, 8, 3600e3)) return res.status(429).json({ error: 'Too many sign-ups from here. Try later.' });
+  const ip = ipOf(req);
+  if (limited('regtry' + ip, LIMITS.signupTriesPerIp, 3600e3) || over('reg' + ip, LIMITS.signupsPerIp, 3600e3)) return res.status(429).json({ error: 'Too many sign-ups from here. Try again in an hour.' });
   const b = req.body || {};
   const uname = clean(b.username, 20).toLowerCase(), name = clean(b.name, 20);
   if (!/^[a-z0-9_.]{3,20}$/.test(uname)) return res.status(400).json({ error: 'Username: 3 to 20 letters, numbers, dots or underscores.' });
   if (name.length < 2) return res.status(400).json({ error: 'Enter your display name.' });
-  if (String(b.password || '').length < 6) return res.status(400).json({ error: 'Password must be at least 6 characters.' });
+  if (typeof b.password !== 'string' || b.password.length < 6 || b.password.length > 100) return res.status(400).json({ error: 'Password must be 6 to 100 characters.' });
   if (SIGNUP_CODE && b.code !== SIGNUP_CODE) return res.status(400).json({ error: 'Wrong school sign-up code.' });
   if (!['M', 'F'].includes(b.gender)) return res.status(400).json({ error: 'Choose your gender for hall placement.' });
   const age = ageFrom(b.dob); if (age < 14 || age > 80) return res.status(400).json({ error: 'Enter a valid date of birth.' });
-  if (!DEPTS[b.dept]) return res.status(400).json({ error: 'Choose your department.' });
+  if (typeof b.dept !== 'string' || !Object.hasOwn(DEPTS, b.dept)) return res.status(400).json({ error: 'Choose your department.' });
   const level = LEVELS.includes(+b.level) ? +b.level : 100;
   const hall = HALLS.find(h => h.id === b.hall); if (!hall || hall.g !== b.gender) return res.status(400).json({ error: 'Choose a hall for your gender.' });
   const room = String(b.room || '').toUpperCase(); if (!ROOMS.includes(room)) return res.status(400).json({ error: 'Choose a room, like A1 or B4.' });
   if ((await store.roomMates(hall.id, room)).length >= ROOM_CAP) return res.status(400).json({ error: `Room ${room} is full. Pick another room.` });
   if (await store.userByName(uname)) return res.status(400).json({ error: 'That username is taken.' });
-  const u = await store.createUser({ uname, name, pass: hashPw(String(b.password)), gender: b.gender, dob: String(b.dob).slice(0, 10), dept: b.dept, level, hall: hall.id, room, look: JSON.stringify(b.look || {}), state: null, created: Date.now() });
+  const u = await store.createUser({ uname, name, pass: hashPw(String(b.password)), gender: b.gender, dob: String(b.dob).slice(0, 10), dept: b.dept, level, hall: hall.id, room, look: JSON.stringify(cleanLook(b.look, b.gender)), state: null, created: Date.now() });
+  limited('reg' + ip, LIMITS.signupsPerIp, 3600e3);
   res.json({ token: makeToken(u.id), user: me(u), state: null });
 }));
 app.post('/api/login', wrap(async (req, res) => {
-  if (limited('log' + req.ip, 20, 600e3)) return res.status(429).json({ error: 'Too many attempts. Wait a few minutes.' });
-  const u = await store.userByName(clean(req.body?.username, 20).toLowerCase());
-  if (!u || !checkPw(String(req.body?.password || ''), u.pass)) return res.status(400).json({ error: 'Wrong username or password.' });
+  const ip = ipOf(req), uname = clean(req.body?.username, 20).toLowerCase();
+  if (over('logip' + ip, LIMITS.loginFailsPerIp, 600e3) || over('logu' + uname, LIMITS.loginFailsPerUser, 600e3)) return res.status(429).json({ error: 'Too many wrong attempts. Wait 10 minutes and try again.' });
+  const u = uname && await store.userByName(uname);
+  if (!u || !checkPw(String(req.body?.password || '').slice(0, 100), u.pass)) { limited('logip' + ip, 1e9, 600e3); limited('logu' + uname, 1e9, 600e3); return res.status(400).json({ error: 'Wrong username or password.' }); }
   if (u.banned) return res.status(403).json({ error: 'This account has been banned.' });
   res.json({ token: makeToken(u.id), user: me(u), state: typeof u.state === 'string' ? JSON.parse(u.state) : u.state });
 }));
 app.get('/api/me', auth(async (req, res) => res.json({ user: me(req.u), state: typeof req.u.state === 'string' ? JSON.parse(req.u.state) : req.u.state })));
 app.put('/api/state', auth(async (req, res) => { await store.updateUser(req.u.id, { state: JSON.stringify(req.body?.state || null) }); res.json({ ok: true }); }));
-app.put('/api/look', auth(async (req, res) => { const look = req.body?.look || {}; await store.updateUser(req.u.id, { look: JSON.stringify(look) }); const c = clients.get(req.u.id); if (c) { c.look = look; toScene(c.scene, { t: 'look', id: c.id, look }, c.id); } res.json({ ok: true }); }));
-app.get('/api/user/:id', auth(async (req, res) => { const u = await store.userById(+req.params.id); if (!u) return res.status(404).json({ error: 'Not found' }); res.json({ user: { ...pub(u), mate: u.hall === req.u.hall && u.room === req.u.room && u.id !== req.u.id }, online: clients.has(u.id), rel: relView(await store.rels(req.u.id), req.u.id, u.id) }); }));
+app.put('/api/look', auth(async (req, res) => { const look = cleanLook(req.body?.look, req.u.gender); await store.updateUser(req.u.id, { look: JSON.stringify(look) }); const c = clients.get(req.u.id); if (c) { c.look = look; toScene(c.scene, { t: 'look', id: c.id, look }, c.id); } res.json({ ok: true }); }));
+app.get('/api/user/:id', auth(async (req, res) => { const u = await store.userById(req.params.id); if (!u) return res.status(404).json({ error: 'Not found' }); res.json({ user: { ...pub(u), mate: u.hall === req.u.hall && u.room === req.u.room && u.id !== req.u.id }, online: clients.has(u.id), rel: relView(await store.rels(req.u.id), req.u.id, u.id) }); }));
 function relView(rels, me, other) {
   const r = { friend: null, date: null };
   for (const x of rels) if ((x.a === me && x.b === other) || (x.b === me && x.a === other)) r[x.kind] = { status: x.status, mine: x.src === me };
@@ -185,10 +209,10 @@ app.get('/api/social', auth(async (req, res) => {
   res.json({ ...out, roommates: mates });
 }));
 app.get('/api/convos', auth(async (req, res) => res.json({ convos: await store.convos(req.u.id) })));
-app.get('/api/dm/:id', auth(async (req, res) => res.json({ msgs: await store.msgs(req.u.id, +req.params.id) })));
+app.get('/api/dm/:id', auth(async (req, res) => { const id = int(req.params.id); res.json({ msgs: id ? (await store.msgs(req.u.id, id)).map(m => ({ ...m, ts: +m.ts })) : [] }); }));
 async function blockedEither(a, b) { return (await store.blocks(a)).some(x => (x.a === a && x.b === b) || (x.a === b && x.b === a)); }
 app.post('/api/friend', auth(async (req, res) => {
-  const me = req.u.id, to = +req.body?.to; const o = await store.userById(to); if (!o || to === me) return res.status(400).json({ error: 'Player not found.' });
+  const me = req.u.id, to = int(req.body?.to); const o = await store.userById(to); if (!o || to === me) return res.status(400).json({ error: 'Player not found.' });
   if (await blockedEither(me, to)) return res.status(400).json({ error: 'You cannot add this player.' });
   const rv = relView(await store.rels(me), me, to);
   if (rv.friend?.status === 'accepted') return res.json({ ok: true, msg: 'Already friends.' });
@@ -196,9 +220,11 @@ app.post('/api/friend', auth(async (req, res) => {
   await store.setRel(me, to, 'friend', 'pending', me); push(to, { t: 'notice', kind: 'friendReq', from: pub(req.u) });
   res.json({ ok: true, msg: `Friend request sent to ${o.name}.` });
 }));
-app.post('/api/friend/remove', auth(async (req, res) => { const to = +req.body?.to; await store.delRel(req.u.id, to, 'friend'); await store.delRel(req.u.id, to, 'date'); res.json({ ok: true }); }));
+app.post('/api/friend/remove', auth(async (req, res) => { const to = int(req.body?.to); if (!to) return res.status(400).json({ error: 'Player not found.' }); await store.delRel(req.u.id, to, 'friend'); await endDate(req.u, to); res.json({ ok: true }); }));
+// Ends a relationship (or a pending ask) between u and the player `to`, and tells the other player only if there was one.
+async function endDate(u, to) { const rv = relView(await store.rels(u.id), u.id, to); if (!rv.date) return false; await store.delRel(u.id, to, 'date'); if (rv.date.status === 'accepted') { setPartner(u.id, null); setPartner(to, null); } push(to, { t: 'notice', kind: 'dateEnd', from: pub(u) }); return true; }
 app.post('/api/date', auth(async (req, res) => {
-  const me = req.u.id, to = +req.body?.to, o = await store.userById(to);
+  const me = req.u.id, to = int(req.body?.to), o = await store.userById(to);
   if (!o || to === me) return res.status(400).json({ error: 'Player not found.' });
   if (ageFrom(req.u.dob) < 18) return res.status(400).json({ error: 'Dating is only for players aged 18 and over.' });
   if (ageFrom(o.dob) < 18) return res.status(400).json({ error: 'Dating is not available with this player.' });
@@ -211,9 +237,13 @@ app.post('/api/date', auth(async (req, res) => {
   await store.setRel(me, to, 'date', 'pending', me); push(to, { t: 'notice', kind: 'dateReq', from: pub(req.u) });
   res.json({ ok: true, msg: `You asked ${o.name} out. Waiting for an answer.` });
 }));
-app.post('/api/date/end', auth(async (req, res) => { const to = +req.body?.to; await store.delRel(req.u.id, to, 'date'); setPartner(req.u.id, null); setPartner(to, null); push(to, { t: 'notice', kind: 'dateEnd', from: pub(req.u) }); res.json({ ok: true }); }));
-app.post('/api/report', auth(async (req, res) => { await store.addReport(req.u.id, +req.body?.target, clean(req.body?.reason, 300)); res.json({ ok: true }); }));
-app.post('/api/block', auth(async (req, res) => { const to = +req.body?.target; await store.block(req.u.id, to); await store.delRel(req.u.id, to, 'friend'); await store.delRel(req.u.id, to, 'date'); const c = clients.get(req.u.id); if (c) c.blocks.add(to); const o = clients.get(to); if (o) o.blocks.add(req.u.id); res.json({ ok: true }); }));
+app.post('/api/date/end', auth(async (req, res) => { await endDate(req.u, int(req.body?.to)); res.json({ ok: true }); }));
+app.post('/api/report', auth(async (req, res) => {
+  const to = int(req.body?.target); if (!to || to === req.u.id || !(await store.userById(to))) return res.status(400).json({ error: 'Player not found.' });
+  if (limited('rep' + req.u.id, LIMITS.reportsPerHour, 3600e3)) return res.status(429).json({ error: 'You have sent a lot of reports. Try again later.' });
+  await store.addReport(req.u.id, to, clean(req.body?.reason, 300)); res.json({ ok: true });
+}));
+app.post('/api/block', auth(async (req, res) => { const to = int(req.body?.target); if (!to || to === req.u.id || !(await store.userById(to))) return res.status(400).json({ error: 'Player not found.' }); await endDate(req.u, to); await store.block(req.u.id, to); await store.delRel(req.u.id, to, 'friend'); const c = clients.get(req.u.id); if (c) c.blocks.add(to); const o = clients.get(to); if (o) o.blocks.add(req.u.id); res.json({ ok: true }); }));
 async function canDm(a, b) {
   if (await blockedEither(a.id, b.id)) return false;
   const rv = relView(await store.rels(a.id), a.id, b.id);
@@ -225,7 +255,7 @@ app.get('/api/online', auth(async (req, res) => {
   res.json({ online: out, total: clients.size });
 }));
 app.post('/api/transfer', auth(async (req, res) => {
-  const to = +req.body?.to, amount = Math.floor(+req.body?.amount || 0), note = clean(req.body?.note, 80);
+  const to = int(req.body?.to), amount = int(req.body?.amount), note = clean(req.body?.note, 80);
   if (!(amount >= 100 && amount <= 500000)) return res.status(400).json({ error: 'Send between \u20A6100 and \u20A6500,000.' });
   const o = await store.userById(to); if (!o || to === req.u.id) return res.status(400).json({ error: 'Player not found.' });
   if (relView(await store.rels(req.u.id), req.u.id, to).friend?.status !== 'accepted') return res.status(400).json({ error: 'You can only send money to friends.' });
@@ -241,19 +271,20 @@ app.post('/api/transfers/claim', auth(async (req, res) => {
 app.get('/api/posts', auth(async (req, res) => { const bl = new Set((await store.blocks(req.u.id)).map(x => x.a === req.u.id ? x.b : x.a)); res.json({ posts: (await store.posts(req.u.id, +req.query.before || 0)).filter(p => !bl.has(p.uid)).map(p => ({ id: p.id, uid: p.uid, name: p.name, text: p.text, ts: +p.ts, likes: p.likes, liked: !!p.liked })) }); }));
 app.post('/api/posts', auth(async (req, res) => {
   const text = clean(req.body?.text, 280); if (text.length < 2) return res.status(400).json({ error: 'Write something first.' });
-  if (limited('post' + req.u.id, 1, 30e3)) return res.status(429).json({ error: 'Wait a few seconds before posting again.' });
-  const p = await store.addPost(req.u.id, req.u.name, text);
+  if (over('post' + req.u.id, 1, 30e3)) return res.status(429).json({ error: 'Wait a few seconds before posting again.' });
+  const p = await store.addPost(req.u.id, req.u.name, text); limited('post' + req.u.id, 1, 30e3);
   const str = JSON.stringify({ t: 'post', id: p.id, name: p.name }); for (const c of clients.values()) if (c.ws.readyState === 1 && c.id !== req.u.id && !c.blocks.has(req.u.id)) c.ws.send(str);
   res.json({ ok: true });
 }));
-app.post('/api/posts/:id/like', auth(async (req, res) => { const p = await store.post(+req.params.id); if (!p) return res.status(404).json({ error: 'Post not found.' }); await store.toggleLike(p.id, req.u.id); res.json({ ok: true }); }));
-app.post('/api/posts/:id/delete', auth(async (req, res) => { const p = await store.post(+req.params.id); if (!p || p.uid !== req.u.id) return res.status(403).json({ error: 'You can only delete your own posts.' }); await store.delPost(p.id); res.json({ ok: true }); }));
+app.post('/api/posts/:id/like', auth(async (req, res) => { const p = await store.post(req.params.id); if (!p) return res.status(404).json({ error: 'Post not found.' }); await store.toggleLike(p.id, req.u.id); res.json({ ok: true }); }));
+app.post('/api/posts/:id/delete', auth(async (req, res) => { const p = await store.post(req.params.id); if (!p || p.uid !== req.u.id) return res.status(403).json({ error: 'You can only delete your own posts.' }); await store.delPost(p.id); res.json({ ok: true }); }));
 // ---- admin (moderation page at /admin.html). The key goes in the X-Admin-Key header, never in the URL.
 const admin = f => wrap(async (req, res) => {
-  const ip = req.headers['x-forwarded-for']?.split(',')[0] || req.socket.remoteAddress;
+  const ip = ipOf(req);
+  if (over('adm' + ip, LIMITS.adminFails, 15 * 60e3)) return res.status(429).json({ error: 'Too many wrong keys. Wait 15 minutes.' });
   const k = String(req.headers['x-admin-key'] || '');
   const ok = ADMIN_KEY && k.length === ADMIN_KEY.length && crypto.timingSafeEqual(Buffer.from(k), Buffer.from(ADMIN_KEY));
-  if (!ok) { if (limited('adm' + ip, 8, 15 * 60e3)) return res.status(429).json({ error: 'Too many wrong keys. Wait 15 minutes.' }); return res.status(403).json({ error: 'Wrong admin key.' }); }
+  if (!ok) { limited('adm' + ip, 1e9, 15 * 60e3); return res.status(403).json({ error: 'Wrong admin key.' }); }
   return f(req, res);
 });
 const adminUser = u => ({ id: u.id, uname: u.uname, name: u.name, gender: u.gender, dept: u.dept, level: u.level, hall: u.hall, room: u.room, created: +u.created || 0, banned: !!u.banned, online: clients.has(u.id) });
@@ -263,15 +294,16 @@ app.get('/api/admin/reports', admin(async (req, res) => {
   for (const id of new Set(l.flatMap(r => [r.src, r.target]))) { const u = await store.userById(id); names[id] = u ? { name: u.name, uname: u.uname, banned: !!u.banned } : { name: 'Deleted', uname: '' }; }
   res.json({ reports: l.map(r => ({ id: r.id, ts: +r.ts, reason: r.reason, resolved: !!r.resolved, from: { id: r.src, ...names[r.src] }, target: { id: r.target, ...names[r.target] } })) });
 }));
-app.post('/api/admin/reports/:id/resolve', admin(async (req, res) => { await store.resolveReport(+req.params.id); res.json({ ok: true }); }));
+app.post('/api/admin/reports/:id/resolve', admin(async (req, res) => { const id = int(req.params.id); if (!id) return res.status(404).json({ error: 'Report not found.' }); await store.resolveReport(id); res.json({ ok: true }); }));
 app.get('/api/admin/users', admin(async (req, res) => res.json({ users: (await store.listUsers(clean(req.query.q, 40))).map(adminUser) })));
 app.post('/api/admin/ban', admin(async (req, res) => {
-  const id = +req.body?.id, on = req.body?.on !== false; const u = await store.userById(id); if (!u) return res.status(404).json({ error: 'Player not found.' });
-  await store.updateUser(id, { banned: on }); if (on) clients.get(id)?.ws.close(4001, 'banned');
+  const id = int(req.body?.id), on = req.body?.on !== false; const u = await store.userById(id); if (!u) return res.status(404).json({ error: 'Player not found.' });
+  await store.updateUser(id, { banned: on }); if (on) clients.get(id)?.ws.close(4003, 'banned');
   res.json({ ok: true, msg: on ? `${u.name} is banned.` : `${u.name} is unbanned.` });
 }));
 app.get('/api/admin/posts', admin(async (req, res) => res.json({ posts: (await store.adminPosts()).map(p => ({ id: p.id, uid: p.uid, name: p.name, text: p.text, ts: +p.ts })) })));
-app.post('/api/admin/posts/:id/delete', admin(async (req, res) => { await store.delPost(+req.params.id); res.json({ ok: true }); }));
+app.post('/api/admin/posts/:id/delete', admin(async (req, res) => { const id = int(req.params.id); if (!id) return res.status(404).json({ error: 'Post not found.' }); await store.delPost(id); res.json({ ok: true }); }));
+app.use('/api', (req, res) => res.status(404).json({ error: 'Not found.' }));
 
 app.use(express.static(path.join(DIR, '..', 'public'), { maxAge: '1h', setHeaders: (res, p) => { if (/index\.html$|sw\.js$/.test(p)) res.setHeader('Cache-Control', 'no-cache'); } }));
 
@@ -289,40 +321,47 @@ function leave(c) { if (!c.scene) return; scenes.get(c.scene)?.delete(c.id); toS
 const SCENE_RE = /^(campus|lobby:[A-Z]{2}|room:[A-Z]{2}:[A-Z]\d{1,2}|b:[a-z]{2,12})$/;
 
 wss.on('connection', async (ws, req) => {
-  const id = readToken(new URL(req.url, 'http://x').searchParams.get('t'));
-  const u = id && await store.userById(id);
-  if (!u || u.banned) { ws.close(4001, 'auth'); return; }
+  ws.on('error', () => { });
+  // Messages can arrive while the player's data is still loading; keep them and handle them once ready.
+  const early = []; let handle = raw => early.length < 20 && early.push(raw);
+  ws.on('message', raw => handle(raw));
+  let u = null; try { u = await store.userById(readToken(new URL(req.url, 'http://x').searchParams.get('t'))); } catch (e) { console.error(e); }
+  if (!u) { ws.close(4001, 'auth'); return; }
+  if (u.banned) { ws.close(4003, 'banned'); return; }
   clients.get(u.id)?.ws.close(4002, 'elsewhere');
-  const rels = await store.rels(u.id), bl = await store.blocks(u.id);
+  let rels = [], bl = []; try { rels = await store.rels(u.id); bl = await store.blocks(u.id); } catch (e) { console.error(e); ws.close(1011, 'server'); return; }
   const partner = rels.find(r => r.kind === 'date' && r.status === 'accepted');
   const c = { id: u.id, ws, name: u.name, look: pub(u).look, dept: u.dept, level: u.level, hall: u.hall, room: u.room, scene: null, x: 0, z: 0, ry: 0, a: 'idle', dirty: false, lastChat: 0, partner: partner ? (partner.a === u.id ? partner.b : partner.a) : null, blocks: new Set(bl.map(x => x.a === u.id ? x.b : x.a)) };
   clients.set(u.id, c);
   send(c, { t: 'hello', id: u.id, online: clients.size });
-  ws.on('message', async raw => {
+  handle = raw => onMessage(raw).catch(e => console.error('ws message error:', e)); early.splice(0).forEach(handle);
+  async function onMessage(raw) {
     let m; try { m = JSON.parse(raw); } catch { return; }
+    if (!m || typeof m !== 'object') return;
+    const xz = v => { v = Number(v); return Number.isFinite(v) ? Math.max(-500, Math.min(500, v)) : 0; };
     if (m.t === 'join') {
       const sc = String(m.scene || ''); if (!SCENE_RE.test(sc)) return;
       if (sc.startsWith('room:') && sc !== `room:${c.hall}:${c.room}`) return send(c, { t: 'notice', kind: 'text', text: 'That is not your room.' });
-      leave(c); c.scene = sc; c.x = +m.x || 0; c.z = +m.z || 0; c.ry = +m.ry || 0;
+      leave(c); c.scene = sc; c.x = xz(m.x); c.z = xz(m.z); c.ry = xz(m.ry);
       if (!scenes.has(sc)) scenes.set(sc, new Set()); const s = scenes.get(sc);
       send(c, { t: 'scene', scene: sc, players: [...s].map(i => clients.get(i)).filter(o => o && !c.blocks.has(o.id)).map(view) });
       s.add(c.id); toScene(sc, { t: 'p+', p: view(c) }, c.id);
     } else if (m.t === 'pos' && c.scene) {
-      c.x = +m.x || 0; c.z = +m.z || 0; c.ry = +m.ry || 0; c.a = String(m.a || 'idle').slice(0, 8); c.dirty = true;
+      c.x = xz(m.x); c.z = xz(m.z); c.ry = xz(m.ry); c.a = ANIMS.includes(m.a) ? m.a : 'idle'; c.dirty = true;
     } else if (m.t === 'chat' && c.scene) {
       const text = clean(m.text, 160); const now = Date.now(); if (!text || now - c.lastChat < 900) return; c.lastChat = now;
       toScene(c.scene, { t: 'chat', id: c.id, name: c.name, text });
     } else if (m.t === 'dm') {
-      const to = +m.to, text = clean(m.text, 400); const now = Date.now(); if (!text || now - c.lastChat < 500 || c.blocks.has(to)) return; c.lastChat = now;
+      const to = int(m.to), text = clean(m.text, 400); const now = Date.now(); if (!to || !text || now - c.lastChat < 500 || c.blocks.has(to)) return; c.lastChat = now;
       const meU = await store.userById(c.id), toU = await store.userById(to); if (!toU) return;
       if (!(await canDm(meU, toU))) return send(c, { t: 'notice', kind: 'text', text: 'Add them as a friend first to send messages.' });
       const msg = await store.addMsg(c.id, to, c.id, text);
-      const out = { t: 'dm', from: c.id, to, name: c.name, text, ts: msg.ts };
+      const out = { t: 'dm', from: c.id, to, name: c.name, text, ts: +msg.ts };
       send(c, out); push(to, out);
-    } else if (m.t === 'emote' && c.scene) {
-      toScene(c.scene, { t: 'emote', id: c.id, e: String(m.e).slice(0, 8) }, c.id);
+    } else if (m.t === 'emote' && c.scene && EMOTES.includes(m.e)) {
+      toScene(c.scene, { t: 'emote', id: c.id, e: m.e }, c.id);
     }
-  });
+  }
   ws.on('close', () => { if (clients.get(c.id) === c) { leave(c); clients.delete(c.id); } });
 });
 setInterval(() => {

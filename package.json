@@ -3,7 +3,8 @@
   "version": "2.0.0",
   "description": "DU Life: 3D online campus life game",
   "scripts": {
-    "start": "node server/server.js"
+    "start": "node server/server.js",
+    "test": "node test/api.test.mjs"
   },
   "license": "ISC",
   "dependencies": {

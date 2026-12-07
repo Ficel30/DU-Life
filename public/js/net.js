@@ -24,10 +24,15 @@ export function createNet() {
     },
     setToken(t) { token = t; try { t ? localStorage.setItem(TKEY, t) : localStorage.removeItem(TKEY); } catch { } },
     async api(path, body, method) {
-      const r = await fetch(BASE + 'api/' + path, { method: method || (body ? 'POST' : 'GET'), headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: 'Bearer ' + token } : {}) }, body: body ? JSON.stringify(body) : undefined, keepalive: method === 'PUT' });
+      const data = body ? JSON.stringify(body) : undefined;
+      let r;
+      // keepalive lets a save finish while the tab closes, but browsers refuse keepalive bodies over 64 KB.
+      try { r = await fetch(BASE + 'api/' + path, { method: method || (body ? 'POST' : 'GET'), headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: 'Bearer ' + token } : {}) }, body: data, keepalive: method === 'PUT' && (data?.length || 0) < 60000 }); }
+      catch { const e = new Error('Cannot reach the DU server. Check your internet and try again.'); e.status = 0; throw e; }
       const j = await r.json().catch(() => ({}));
-      if (r.status === 401) { N.setToken(null); }
-      if (!r.ok) throw new Error(j.error || 'Network problem. Try again.');
+      if (r.status === 401) { N.setToken(null); N.emit('authLost', 401); }
+      if (r.status === 403 && /banned/i.test(j.error || '')) N.emit('authLost', 403);
+      if (!r.ok) { const e = new Error(j.error || (r.status >= 500 ? 'The server had a problem. Try again in a moment.' : 'Something went wrong. Try again.')); e.status = r.status; throw e; }
       return j;
     },
     connect() {
@@ -36,9 +41,10 @@ export function createNet() {
       ws = new WebSocket(u);
       ws.onopen = () => { retry = 0; N.emit('open'); queue.splice(0).forEach(m => ws.send(m)); };
       ws.onmessage = e => { let m; try { m = JSON.parse(e.data); } catch { return; } N.emit(m.t, m); };
-      ws.onclose = e => { N.emit('close', e); if (e.code === 4001 || e.code === 4002) { wantOpen = false; N.emit('kicked', e.code); return; } if (wantOpen) setTimeout(() => N.connect(), Math.min(15000, 1000 * 2 ** retry++)); };
+      ws.onclose = e => { N.emit('close', e); if (e.code === 4001 || e.code === 4002 || e.code === 4003) { wantOpen = false; N.emit('kicked', e.code); return; } if (wantOpen) setTimeout(() => N.connect(), Math.min(15000, 1000 * 2 ** retry++)); };
     },
-    send(m) { const s = JSON.stringify(m); if (ws && ws.readyState === 1) ws.send(s); else if (m.t === 'join') queue = [s]; },
+    // Returns false when the message could not be sent (not connected). A scene join is kept and sent on reconnect.
+    send(m) { const s = JSON.stringify(m); if (ws && ws.readyState === 1) { ws.send(s); return true; } if (m.t === 'join') queue = [s]; return false; },
     close() { wantOpen = false; ws?.close(); }
   };
   return N;

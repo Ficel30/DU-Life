@@ -110,7 +110,7 @@ export function createPad(G) {
     shell(who.name, '<div class="thread" id="pTh"><p class="empty">Loading…</p></div>', { flush: true, act: `<button class="ib" type="button" id="pProf" aria-label="Profile">${av(who.look, who.name, G.isOnline(id), 'sm')}</button>`,
       foot: `<form class="compose" id="pF"><input id="pI" maxlength="400" placeholder="Message ${esc(who.name.split(' ')[0])}" autocomplete="off"><button class="send" type="submit" aria-label="Send">${ic('send')}</button></form>` });
     document.querySelector('#pProf').onclick = () => G.profile(id);
-    document.querySelector('#pF').onsubmit = e => { e.preventDefault(); const i = document.querySelector('#pI'); const t = i.value.trim(); if (!t) return; G.net.send({ t: 'dm', to: id, text: t }); i.value = ''; };
+    document.querySelector('#pF').onsubmit = e => { e.preventDefault(); const i = document.querySelector('#pI'); const t = i.value.trim(); if (!t) return; if (!G.net.send({ t: 'dm', to: id, text: t })) return G.toast('Not connected right now. Your message was not sent. Try again in a moment.', 'bad'); i.value = ''; };
     unread.delete(id); badges();
     try {
       const r = await G.net.api('dm/' + id); if (thread !== id) return;
@@ -152,7 +152,7 @@ export function createPad(G) {
       if (app !== 'ppl' || pTab !== 'online') return;
       const frIds = new Set((s.friends || []).map(f => f.id));
       const where = w => w === 'campus' ? 'On campus' : w === 'room' ? 'In their room' : w.startsWith('lobby:') ? HALLS.find(h => h.id === w.split(':')[1])?.n || 'In a hall' : 'In a building';
-      document.querySelector('#pList').innerHTML = `<p class="empty">${online.length + 1} student${online.length ? 's' : ''} online now, including you.</p>` + online.map(p => row({ ...p, online: true, where: where(p.where) }, frIds.has(p.id) ? msgB(p.id) : `<button class="btn sm" type="button" data-fa="${p.id}">Add</button>${pfB(p.id)}`)).join('');
+      document.querySelector('#pList').innerHTML = `<p class="empty">${online.length + 1} student${online.length ? 's' : ''} online now, including you.</p>` + online.map(p => row({ ...p, online: true, where: where(p.where) }, frIds.has(p.id) ? msgB(p.id) + pfB(p.id) : `<button class="btn sm" type="button" data-fa="${p.id}">Add</button>${pfB(p.id)}`)).join('');
       wirePeople();
     }
   }
