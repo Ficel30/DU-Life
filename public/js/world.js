@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { grassTex, asphaltTex, paverTex, facadeTex, roofTex, concreteTex, signTex, srnd, textCanvas } from './textures.js';
+import { grassTex, asphaltTex, paverTex, facadeTex, roofTex, concreteTex, signTex, srnd, textCanvas, pillCanvas } from './textures.js';
 import { mat } from './avatar.js';
 
 // Campus layout. x = east, z = south. 1 unit = 1 metre.
@@ -54,8 +54,9 @@ function prismRoof(w, d, h, ov, m) {
 
 const DIRS = { S: [0, 1, 0], N: [0, -1, Math.PI], E: [1, 0, Math.PI / 2], W: [-1, 0, -Math.PI / 2] };
 
-export function labelSprite(name, sub, color = '#173a2b') {
-  const t = new THREE.CanvasTexture(textCanvas(sub ? [name, sub] : name, { w: 1024, h: 220, bg: 'rgba(255,255,255,.94)', fg: color, size: 84, sub: 44, radius: 110 }));
+const LICON = { auditorium: '⛪', senate: '🏛️', library: '📚', fcas: '💻', ict: '🖥️', fasms: '📊', fahs: '🩺', caf: '🍛', clinic: '🏥', hostel: '🏠', sports: '⚽', court: '🏀', market: '🛍️' };
+export function labelSprite(name, sub, color = '#173a2b', icon = '') {
+  const t = new THREE.CanvasTexture(pillCanvas(icon, name, sub, color));
   t.colorSpace = THREE.SRGBColorSpace;
   const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: t, depthTest: false, transparent: true, sizeAttenuation: false }));
   s.scale.set(0.2, 0.043, 1); s.renderOrder = 10; return s;
@@ -181,7 +182,7 @@ export function buildCampus(halls) {
     colliders.push({ minX: b.x - b.w / 2 - 0.6, maxX: b.x + b.w / 2 + 0.6, minZ: b.z - b.d / 2 - 0.6, maxZ: b.z + b.d / 2 + 0.6 });
     const dx = b.x + fx + nx * (cd + 2.2), dz = b.z + fz + nz * (cd + 2.2);
     doors.push({ id: b.id, b, loc: b.loc, n: b.hostel ? hallName(b.hall) : b.n, x: dx, z: dz, ry: ry, hall: b.hall, fac: b.fac });
-    const lab = labelSprite(b.hostel ? hallName(b.hall) : b.n.replace('Faculty of ', ''), b.hostel ? 'Hall of residence' : null);
+    const lab = labelSprite(b.hostel ? hallName(b.hall) : b.n.replace('Faculty of ', ''), b.hostel ? (halls.find(x => x.id === b.hall)?.g === 'M' ? "Men's hall" : "Women's hall") : null, '#173a2b', b.hostel ? LICON.hostel : LICON[b.id] || '');
     lab.position.set(b.x, H + (b.roof === 'gable' ? 9 : 5), b.z); root.add(lab); labels.push(lab);
   }
 
@@ -205,8 +206,8 @@ export function buildCampus(halls) {
   for (const s of [-1, 1]) { root.add(bx(0.2, 3.2, 0.2, mat('#666'), -14, 1.6, 96 + s * 12.6)); root.add(bx(1.8, 1.1, 0.1, mat('#ffffff'), -14, 3.3, 96 + s * 12.4)); }
   doors.push({ id: 'sports', loc: 'sports', n: 'Sports Field', x: sp.x + sp.w / 2 - 4, z: sp.z + 2, zone: true });
   doors.push({ id: 'court', loc: 'court', n: 'Basketball Court', x: -14, z: 96, zone: true });
-  { const l = labelSprite('Sports Field', null); l.position.set(sp.x, 9, sp.z); root.add(l); labels.push(l); }
-  { const l = labelSprite('Basketball Court', null); l.position.set(-14, 7, 96); root.add(l); labels.push(l); }
+  { const l = labelSprite('Sports Field', null, '#173a2b', LICON.sports); l.position.set(sp.x, 9, sp.z); root.add(l); labels.push(l); }
+  { const l = labelSprite('Basketball Court', null, '#173a2b', LICON.court); l.position.set(-14, 7, 96); root.add(l); labels.push(l); }
   // floodlights
   for (const [fx, fz] of [[sp.x - sp.w / 2 - 1, sp.z - sp.d / 2], [sp.x + sp.w / 2 + 1, sp.z - sp.d / 2], [sp.x - sp.w / 2 - 1, sp.z + sp.d / 2], [sp.x + sp.w / 2 + 1, sp.z + sp.d / 2]]) {
     root.add(bx(0.4, 16, 0.4, mat('#8a9199', { metalness: 0.6, roughness: 0.4 }), fx, 8, fz));
@@ -219,6 +220,9 @@ export function buildCampus(halls) {
   root.add(plane(14, 0.18, cl, -14, 96, 0.05)); { const cc2 = new THREE.Mesh(new THREE.RingGeometry(1.7, 1.9, 40), cl); cc2.rotation.x = -Math.PI / 2; cc2.position.set(-14, 0.05, 96); root.add(cc2); }
   for (const s of [-1, 1]) { const arc = new THREE.Mesh(new THREE.RingGeometry(6, 6.18, 40, 1, s > 0 ? Math.PI : 0, Math.PI), cl); arc.rotation.x = -Math.PI / 2; arc.position.set(-14, 0.05, 96 + s * 13); root.add(arc); root.add(plane(4.8, 5.6, new THREE.MeshStandardMaterial({ color: '#b8452f' }), -14, 96 + s * 10.2, 0.048)); }
   for (const s of [-1, 1]) root.add(bx(0.08, 2.4, 28, mat('#2b2d3a', { metalness: 0.5 }), -14 + s * 8.4, 1.2, 96, false));
+  // a bench by the court for spectators
+  root.add(bx(0.5, 0.08, 3.2, mat('#8a5a33'), -4.6, 0.5, 96)); for (const zz of [-1.4, 1.4]) root.add(bx(0.5, 0.5, 0.08, mat('#3b3f46'), -4.6, 0.25, 96 + zz));
+  root.add(bx(0.08, 0.5, 3.2, mat('#8a5a33'), -4.35, 0.8, 96));
 
   // gate shops
   const mk = ZONES.find(z => z.id === 'market'); const sc = ['#d2552d', '#2f6fde', '#3f9b52', '#ef5d8c', '#ffc22e'];
@@ -232,7 +236,7 @@ export function buildCampus(halls) {
   }
   colliders.push({ minX: mk.x - mk.w / 2, maxX: mk.x + mk.w / 2, minZ: mk.z - 2.4, maxZ: mk.z + 2.8 });
   doors.push({ id: 'market', loc: 'market', n: 'Gate Shops', x: mk.x, z: mk.z + 6, zone: true });
-  { const l = labelSprite('Gate Shops', null); l.position.set(mk.x, 7, mk.z); root.add(l); labels.push(l); }
+  { const l = labelSprite('Gate Shops', null, '#173a2b', LICON.market); l.position.set(mk.x, 7, mk.z); root.add(l); labels.push(l); }
 
   // perimeter wall and gate
   const wm = new THREE.MeshStandardMaterial({ map: rep(concreteTex('#efe6d2'), 40, 1), roughness: 0.9 });

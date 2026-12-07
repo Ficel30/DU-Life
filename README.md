@@ -11,7 +11,11 @@ Fan-made game. Not an official Dominion University product.
 - **Characters** with skin tone, 5 hairstyles per gender, hair colour, glasses, and three outfits: corporate (required in lectures and exams, like the real dress code), casual and Ankara native.
 - **The student-life rules:** Alpha and Omega semesters, 75% attendance or you're barred, a mid-semester test, exams, SIWES in 300L Omega semester, a final year project, curfew, chapel, the phone ban with hostel inspections, no cooking in the hall, hustles, random events and convocation with a class of degree.
 - **DU Pad** (phones are banned, the Pad is allowed): Messages, People (friends, requests, roommates, who is online), Campus Bank (save and withdraw, 1.5% weekly interest, send money to friends), Buzz (campus feed with likes), Map, Student Portal (CGPA, attendance, courses, transcript), Diary (achievements and story) and Settings. Open it with P or the yellow Pad button.
-- **Money:** allowance lands every Monday (weekly, not twice a semester).
+- **Money:** pocket-money allowance lands every Monday. The **DU Wallet** is separate, server-owned money: it gets a weekly credit and money friends send you, and you can send it to friends or cash it out to spend. The Pad's **Hustle** app lists every way to earn: tutoring, freelance gigs, the bursary, a kitchen job, selling data at the POS stand, selling snacks, barbing or braiding, washing a senior's clothes, SIWES shifts.
+- **Hostel bathrooms:** every room has a toilet, a bucket bath with a tap and a wash basin. Take your bath, use the toilet and wash your clothes. Hygiene, clean clothes and a toilet need go down through the day; smelling or wearing dirty clothes costs you rep. No-water days make baths cost ₦300 in sachets.
+- **Tap things to use them:** white bubbles float over things you can use (your bed, the toilet, the stands, the hoop). Tap one for a menu of what you can do with it.
+- **Realistic sports:** football has you running round the pitch with a ball, basketball has you dribbling and shooting, jogging goes round the track, and you can sit in the stands or on the court bench to watch.
+- **Hall rules:** you can only enter your own hall, so men and women never go into each other's halls.
 - **Online:** accounts, cloud saves, live players in every scene, roommates in the same room, campus chat with speech bubbles, waves and dances, friends, private messages between friends, and dating for players aged 18 and over (both must be adults, friends first, and both must say yes). Block and report on every profile.
 
 ## Run it on your computer
@@ -42,6 +46,7 @@ Free Render instances sleep after 15 minutes without visitors, so the first load
 | `DATABASE_URL` | Postgres connection string. Without it, data goes to `server/data.json` |
 | `SESSION_SECRET` | Signs login tokens. Set it once and keep it, or everyone gets logged out on restart |
 | `SIGNUP_CODE` | Optional. If set, sign-up needs this code |
+| `TRANSFER_MIN_AGE_HOURS` | Hours a new account must wait before it can send money (default 24). Stops sign-up farms. Set to 0 while testing with friends |
 | `CORS_ORIGINS` | Comma-separated list of sites allowed to call the API, such as `https://du-life.vercel.app`. `*` allows any |
 | `ADMIN_KEY` | Password for the moderation page at `/admin.html` |
 
@@ -57,7 +62,7 @@ The key is sent in a header, never in the link, and stays only in that browser t
 
 ## Tests
 
-`npm test` starts a private copy of the server and runs 134 automated checks against the API and the live connection:
+`npm test` starts a private copy of the server and runs 150 automated checks against the API and the live connection:
 
 - **Positive tests** check that valid actions work: signing up, logging in, saving, friends, messages, dating between adults, transfers, Buzz, the admin tools.
 - **Negative tests** check that bad or harmful input is refused cleanly without crashing the server: wrong passwords, ids like "abc", minors and dating, money to non-friends, someone else's room, junk WebSocket messages, guessing the admin key.
@@ -93,6 +98,28 @@ public/env.js         address of the game server
 public/js/config.js   school data shared by client and server
 public/vendor/        three.js
 ```
+
+## Security
+
+A penetration test (`node test/attack.mjs`, run against a local server) tries to: mint money, enter the opposite gender's hall, read private data and other people's messages, forge login tokens, inject extra sign-up fields, stuff the database, crash the server with junk, and frame the site. All of those are blocked:
+
+- **Money cannot be created by cheating.** Each player's life-sim (cash, needs, grades) is their own save; editing it only changes their own game. Money that can reach other players lives in the **DU Wallet on the server**, which only grows by the weekly credit and money received. New accounts wait 24 hours before sending, and a player can receive at most ₦100,000 a day, so a farm of fake accounts cannot funnel money into one account.
+- **Halls are enforced by the server**, not just the screen.
+- **Private data stays private:** date of birth, room number and the 18+ flag are never sent to other players; the online list shows only a rough location.
+- **Hardening:** Content-Security-Policy and anti-framing headers, constant-time token and admin-key checks, rate limits on sign-up, login (per account and per address), posts, reports and transfers, size limits on saves, and every id and WebSocket message validated.
+
+### Lessons from Lagos Life
+
+Problems reported with Lagos Life, and how DU Life avoids them:
+
+| Lagos Life problem | DU Life |
+|---|---|
+| Players printed fake money in week one | Server-owned wallet; the pen test cannot mint any |
+| Strangers asking for money; selling game money for cash | Money only goes to friends, a scam warning on the Send screen, and nothing to buy or cash out |
+| Look-alike sites and phishing | Anti-framing headers and "only log in at du-life.vercel.app" on the login screen |
+| Game won't load in TikTok / Instagram / X, or on old iPhones | Detects both and tells the player to open Chrome or Safari, instead of a blank page |
+| Strangers sharing contact details in chat | Phone numbers are hidden in public chat and Buzz posts |
+| Adults only, with no protection for younger players | Students 14+ can play, but dating is 18+ only, messages are friends-only, and birthdays and rooms stay private |
 
 ## Safety notes
 

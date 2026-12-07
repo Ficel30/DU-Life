@@ -163,6 +163,21 @@ export const posterTex = (i) => once('pos' + i, () => {
   t.colorSpace = THREE.SRGBColorSpace; return t;
 });
 
+// A clean white place label with an icon, like the place pills in Lagos Life: [icon] Name / small subtitle.
+export function pillCanvas(icon, name, sub, color = '#173a2b') {
+  return cv(1024, 220, (g, w, h) => {
+    g.font = '800 78px "Baloo 2", sans-serif'; const nw = g.measureText(name).width;
+    g.font = '700 40px "Nunito", sans-serif'; const sw = sub ? g.measureText(sub).width : 0;
+    const iw = icon ? 120 : 0, tw = Math.min(1000, Math.max(nw, sw) + iw + 70), x = (w - tw) / 2, ph = sub ? 176 : 124, y = (h - ph) / 2;
+    g.shadowColor = 'rgba(0,0,0,.22)'; g.shadowBlur = 18; g.shadowOffsetY = 6;
+    g.fillStyle = 'rgba(255,255,255,.97)'; g.beginPath(); g.roundRect(x, y, tw, ph, ph / 2); g.fill();
+    g.shadowColor = 'transparent';
+    if (icon) { g.fillStyle = '#eef4ee'; g.beginPath(); g.arc(x + 70, h / 2, 46, 0, 7); g.fill(); g.font = '64px "Apple Color Emoji","Segoe UI Emoji","Noto Color Emoji",sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(icon, x + 70, h / 2 + 4); }
+    g.textAlign = 'left'; g.textBaseline = 'middle'; g.fillStyle = color; g.font = '800 78px "Baloo 2", sans-serif';
+    g.fillText(name, x + iw + 32, sub ? h / 2 - 22 : h / 2 + 4);
+    if (sub) { g.font = '700 40px "Nunito", sans-serif'; g.fillStyle = '#6b7268'; g.fillText(sub, x + iw + 34, h / 2 + 40); }
+  });
+}
 export function tagCanvas(name, sub, accent = '#ffc22e') {
   return cv(512, 128, (g, w, h) => {
     g.font = '700 32px "Nunito", sans-serif'; const sw = sub ? g.measureText(sub).width : 0;

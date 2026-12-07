@@ -76,31 +76,71 @@ function sofa(g, x, z, ry, c = '#7b4fd6', len = 2) { const s = new THREE.Group()
 function screenOn(g, x, y, z, ry, w, h, color = '#1f6fd6') { const m = new THREE.MeshStandardMaterial({ color: '#111', emissive: color, emissiveIntensity: 0.9 }); const o = bx(w, h, 0.05, m, x, y, z, g); o.rotation.y = ry; return o; }
 function poster(g, x, y, z, ry, i) { const p = new THREE.Mesh(new THREE.PlaneGeometry(0.55, 0.78), new THREE.MeshStandardMaterial({ map: posterTex(i) })); p.position.set(x, y, z); p.rotation.y = ry; g.add(p); }
 function plant(g, x, z) { bx(0.4, 0.45, 0.4, mat('#b8643a'), x, 0.22, z, g); const l = new THREE.Mesh(new THREE.IcosahedronGeometry(0.42, 1), new THREE.MeshStandardMaterial({ color: '#3f9b52', flatShading: true })); l.position.set(x, 0.85, z); l.castShadow = true; g.add(l); }
+// A partitioned bathroom down the left side of the hostel room: toilet, a bath bucket under a tap, and a wash basin.
+function bathroom(g, add, hot, movers) {
+  const white = mat('#f4f7f8'), tileM = new THREE.MeshStandardMaterial({ map: tilesTex('#cfe3ea', '#b7d3dd'), roughness: 0.5 }), part = mat('#e9e2d0');
+  const px = -1.45; // partition x
+  // tiled floor of the wet area
+  const fl = new THREE.Mesh(new THREE.PlaneGeometry(2.3, 6.6), tileM); fl.rotation.x = -Math.PI / 2; fl.position.set(-2.6, 0.02, 0); g.add(fl);
+  // partition wall with a doorway gap (z 0.2..1.5)
+  bx(0.14, 2.6, 3.6, part, px, 1.3, -1.6, g); add(px, -1.6, 0.3, 3.6);
+  bx(0.14, 2.6, 1.8, part, px, 1.3, 2.5, g); add(px, 2.5, 0.3, 1.8);
+  bx(0.14, 0.9, 1.3, part, px, 2.15, 0.85, g); // lintel over the doorway
+  { const sign = new THREE.Mesh(new THREE.PlaneGeometry(0.9, 0.3), new THREE.MeshStandardMaterial({ map: signTex('BATHROOM', { bg: '#2f6f8f', size: 90 }) })); sign.position.set(px + 0.09, 2.0, 0.85); sign.rotation.y = Math.PI / 2; g.add(sign); }
+  // toilet (WC) in the back-left corner, facing into the room
+  const wc = new THREE.Group(); wc.position.set(-3.2, 0, -2.5); g.add(wc);
+  bx(0.5, 0.35, 0.6, white, 0, 0.18, 0, wc); // pedestal
+  const bowl = new THREE.Mesh(new THREE.CylinderGeometry(0.26, 0.2, 0.18, 18), white); bowl.position.set(0, 0.42, 0.04); wc.add(bowl);
+  const seat = new THREE.Mesh(new THREE.TorusGeometry(0.2, 0.05, 8, 18), white); seat.rotation.x = Math.PI / 2; seat.position.set(0, 0.5, 0.04); wc.add(seat);
+  bx(0.5, 0.55, 0.18, white, 0, 0.55, -0.32, wc); // cistern
+  bx(0.1, 0.05, 0.1, mat('#cfd6d9'), 0.18, 0.84, -0.32, wc); // flush
+  add(-3.2, -2.5, 0.6, 0.7);
+  // bath corner: a tap high on the wall and a big bucket + a small cup below
+  const tap = new THREE.Group(); tap.position.set(-3.72, 0, 0.1); g.add(tap);
+  bx(0.06, 0.5, 0.06, mat('#c7ccce', { metalness: 0.6, roughness: 0.3 }), 0, 1.6, 0, tap);
+  bx(0.22, 0.06, 0.06, mat('#c7ccce', { metalness: 0.6, roughness: 0.3 }), 0.12, 1.82, 0, tap);
+  const bigB = new THREE.Mesh(new THREE.CylinderGeometry(0.3, 0.26, 0.5, 18), mat('#2f6fde')); bigB.position.set(-3.35, 0.25, 0.1); g.add(bigB);
+  const water = new THREE.Mesh(new THREE.CylinderGeometry(0.27, 0.27, 0.02, 18), new THREE.MeshStandardMaterial({ color: '#8fd0f2', transparent: true, opacity: 0.8 })); water.position.set(-3.35, 0.48, 0.1); g.add(water);
+  const cup = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.08, 0.14, 12), mat('#ffc22e')); cup.position.set(-3.0, 0.07, 0.1); g.add(cup);
+  add(-3.4, 0.1, 0.7, 0.7);
+  // wash basin on a low stand, near the doorway, with a bucket of clothes
+  const basin = new THREE.Mesh(new THREE.CylinderGeometry(0.34, 0.26, 0.2, 18), mat('#e4e9ea')); basin.position.set(-2.4, 0.62, 2.3); g.add(basin);
+  bx(0.5, 0.6, 0.5, mat('#9aa7ab'), -2.4, 0.3, 2.3, g); add(-2.4, 2.3, 0.6, 0.6);
+  const clothes = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.2, 0.3, 14), mat('#d2552d')); clothes.position.set(-3.1, 0.15, 2.3); g.add(clothes);
+  for (let i = 0; i < 3; i++) bx(0.26, 0.02, 0.2, mat(['#2f6fde', '#f4f1ea', '#3f9b52'][i]), -3.1, 0.28 + i * 0.03, 2.3, g); // folded clothes
+  // a hanging line with clothes across the top
+  for (let i = 0; i < 4; i++) { const sh = bx(0.02, 0.4, 0.3, mat(['#ef5d8c', '#2f6fde', '#ffc22e', '#3f9b52'][i]), -3.2 + i * 0.5, 2.2, -0.9, g); sh.castShadow = false; }
+}
 
 export function buildInterior(kind, o = {}) {
   const lights = [], movers = [], hot = [], cols = [];
-  let S;
+  let S, inner = null;
   const add = (x, z, w, d) => cols.push({ minX: x - w / 2, maxX: x + w / 2, minZ: z - d / 2, maxZ: z + d / 2 });
   const spot = (id, x, z, pose, ry, y = 0) => hot.push({ id, x, z, pose, ry, y });
 
   if (kind === 'room') {
-    S = shell(7, 6.4, { floor: tilesTex('#e8e2d4', '#d6cdbb'), wall: o.wall || '#f3e6cf' });
+    S = shell(7.6, 6.8, { floor: tilesTex('#e8e2d4', '#d6cdbb'), wall: o.wall || '#f3e6cf' });
     const g = S.g;
-    bunk(g, -2.6, -1.9, 0, ['#2f6fde', '#ef5d8c']); bunk(g, 2.6, -1.9, 0, ['#3f9b52', '#ffc22e']);
-    add(-2.6, -1.9, 1.1, 2.1); add(2.6, -1.9, 1.1, 2.1);
-    windowOn(g, 0, 1.7, -3.2, 0);
-    table(g, 0, -1.2, 1.6, 0.7); chair(g, -0.4, -0.55, Math.PI); chair(g, 0.4, -0.55, Math.PI); books(g, -0.4, 0.79, -1.2, 4); books(g, 0.5, 0.79, -1.3, 2);
-    add(0, -1.2, 1.7, 0.8);
+    bunk(g, 2.7, -2.0, 0, ['#2f6fde', '#ef5d8c']); bunk(g, 0.5, -2.0, 0, ['#3f9b52', '#ffc22e']);
+    add(2.7, -2.0, 1.1, 2.1); add(0.5, -2.0, 1.1, 2.1);
+    windowOn(g, 2, 1.7, -3.4, 0);
+    table(g, 1.6, 0.0, 1.6, 0.7); chair(g, 1.2, 0.65, Math.PI); chair(g, 2.0, 0.65, Math.PI); books(g, 1.2, 0.79, 0, 4); books(g, 2.1, 0.79, -0.1, 2);
+    add(1.6, 0.0, 1.7, 0.8);
     const wd = new THREE.MeshStandardMaterial({ map: woodTex('#7a5232') });
-    for (const [x, z] of [[-3.15, 0.6], [-3.15, 1.6], [3.15, 0.6], [3.15, 1.6]]) { bx(0.6, 1.9, 0.9, wd, x, 0.95, z, g); bx(0.02, 0.06, 0.12, mat('#ffc22e'), x + (x < 0 ? 0.31 : -0.31), 1, z + 0.2, g); add(x, z, 0.7, 1); }
-    for (const [x, z, c] of [[-1.6, 2.4, '#2f6fde'], [-1.15, 2.5, '#d2552d'], [1.5, 2.45, '#3f9b52']]) { const b = new THREE.Mesh(new THREE.CylinderGeometry(0.2, 0.16, 0.36, 14), mat(c)); b.position.set(x, 0.18, z); b.castShadow = true; g.add(b); }
-    poster(g, -1.4, 1.8, -3.08, 0, o.seed || 0); poster(g, 1.4, 1.8, -3.08, 0, (o.seed || 0) + 2); poster(g, -3.38, 1.9, -0.2, Math.PI / 2, (o.seed || 0) + 4);
-    fan(g, 0, 0.5, S.h, movers); ceilingLight(g, 0, 1.6, S.h, lights, 14);
-    const rug = new THREE.Mesh(new THREE.PlaneGeometry(2, 1.4), new THREE.MeshStandardMaterial({ map: carpetTex('#7a2e5a') })); rug.rotation.x = -Math.PI / 2; rug.position.set(0, 0.012, 1); g.add(rug);
-    // bed spots: [lower-left, lower-right, upper-left, upper-right]
-    spot('bed0', -2.6, -1.9, 'sleep', 0, 0.12); spot('bed1', 2.6, -1.9, 'sleep', 0, 0.12); spot('bed2', -2.6, -1.9, 'sleep', 0, 1.2); spot('bed3', 2.6, -1.9, 'sleep', 0, 1.2);
-    spot('desk', -0.4, -0.6, 'study', Math.PI); spot('desk2', 0.4, -0.6, 'study', Math.PI);
-    spot('wardrobe', -2.5, 1.1, 'idle', -Math.PI / 2); spot('mates', 0, 1, 'idle', 0);
+    for (const [x, z] of [[3.35, 0.9], [3.35, 1.9]]) { bx(0.6, 1.9, 0.9, wd, x, 0.95, z, g); bx(0.02, 0.06, 0.12, mat('#ffc22e'), x - 0.31, 1, z + 0.2, g); add(x, z, 0.7, 1); }
+    bathroom(g, add, hot, movers);
+    for (const [x, z, c] of [[0.1, 2.5, '#2f6fde'], [-0.35, 2.6, '#d2552d']]) { const b = new THREE.Mesh(new THREE.CylinderGeometry(0.2, 0.16, 0.36, 14), mat(c)); b.position.set(x, 0.18, z); b.castShadow = true; g.add(b); }
+    poster(g, 0.6, 1.8, -3.28, 0, o.seed || 0); poster(g, 2.6, 1.8, -3.28, 0, (o.seed || 0) + 2);
+    fan(g, 1, 0.5, S.h, movers); ceilingLight(g, 1, 1.6, S.h, lights, 14);
+    const rug = new THREE.Mesh(new THREE.PlaneGeometry(2, 1.4), new THREE.MeshStandardMaterial({ map: carpetTex('#7a2e5a') })); rug.rotation.x = -Math.PI / 2; rug.position.set(1, 0.012, 1.4); g.add(rug);
+    // bed spots: [lower-right, lower-mid, upper-right, upper-mid]
+    spot('bed0', 2.7, -2.0, 'sleep', 0, 0.12); spot('bed1', 0.5, -2.0, 'sleep', 0, 0.12); spot('bed2', 2.7, -2.0, 'sleep', 0, 1.2); spot('bed3', 0.5, -2.0, 'sleep', 0, 1.2);
+    spot('desk', 1.2, 0.6, 'study', Math.PI); spot('desk2', 2.0, 0.6, 'study', Math.PI);
+    spot('wardrobe', 2.7, 0.9, 'idle', -Math.PI / 2); spot('mates', 0.6, 1.3, 'idle', 0);
+    spot('bath', -2.85, 0.1, 'bath', -Math.PI / 2); // at the bucket, facing the tap
+    spot('wc', -3.2, -2.42, 'sit', 0, 0.04); hot[hot.length - 1].out = { x: -2.6, z: -1.5 }; // sitting on the toilet; stand up in front of it
+    spot('basin', -2.4, 1.72, 'wash', 0);             // crouched at the wash basin
+    inner = { line: -1.45, out: { x: -0.9, z: 0.9 }, in: { x: -1.95, z: 0.9 } }; // the bathroom doorway
   } else if (kind === 'lobby') {
     S = shell(16, 12, { floor: tilesTex('#d9d2c4', '#c4bba9'), wall: '#f1e4cc', gap: 2.4 });
     const g = S.g;
@@ -198,5 +238,5 @@ export function buildInterior(kind, o = {}) {
   }
   // put the walls' colliders in
   const b = S.bounds;
-  return { group: S.g, walls: S.walls, bounds: b, colliders: cols, spawn: S.spawn, exit: S.exit, hot, lights, movers, h: S.h };
+  return { group: S.g, walls: S.walls, bounds: b, colliders: cols, spawn: S.spawn, exit: S.exit, hot, lights, movers, h: S.h, inner };
 }

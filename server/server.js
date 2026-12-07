@@ -16,7 +16,7 @@ const SIGNUP_CODE = process.env.SIGNUP_CODE || '';
 const ADMIN_KEY = process.env.ADMIN_KEY || '';
 // Limits are generous because a whole campus can share one Wi-Fi address.
 const LIMITS = { signupsPerIp: 40, signupTriesPerIp: 120, loginFailsPerIp: 100, loginFailsPerUser: 10, reportsPerHour: 10, adminFails: 8 };
-const ANIMS = ['idle', 'walk', 'run', 'sit', 'sleep', 'wave', 'dance', 'study'];
+const ANIMS = ['idle', 'walk', 'run', 'sit', 'sleep', 'wave', 'dance', 'study', 'bath', 'wash', 'kick', 'dribble', 'shoot'];
 const EMOTES = ['wave', 'dance'];
 const OUTFITS = ['corporate', 'casual', 'native'];
 // A positive whole number, or 0 for anything else ("abc", -1, 1.5, objects).
@@ -28,6 +28,19 @@ const cleanLook = (l, gender) => {
   return { g: gender, skin: n(l.skin, 4, 2), hair: n(l.hair, 4, 0), hc: HEX.test(l.hc) ? l.hc : '#1b130e', top: HEX.test(l.top) ? l.top : '#2f6fde', outfit: OUTFITS.includes(l.outfit) ? l.outfit : 'casual', gl: l.gl ? 1 : 0, ank: n(l.ank, 7, 0) };
 };
 process.on('unhandledRejection', e => console.error('Unhandled error:', e));
+// The DU Wallet is the ONLY money that can be sent to other players, and the server owns it.
+// It is credited only here (weekly stipend + money received), so a tampered client can never mint sendable money.
+const WALLET = { start: 5000, stipend: 10000, capWeeks: 12, min: 100, max: 500000, recvPerDay: 100000 };
+// New accounts cannot send money right away, so a sign-up farm cannot funnel starting balances into one account.
+const SEND_MIN_AGE_H = Math.max(0, +(process.env.TRANSFER_MIN_AGE_HOURS ?? 24));
+// Hide phone numbers in public chat and Buzz so students don't share contact details with strangers.
+const PHONE = /(?:\+?234[\s-]?|\b0)[789][01]\d(?:[\s-]?\d){7}\b/g;
+const unphone = t => t.replace(PHONE, '[number hidden]');
+const STATE_MAX = 60000; // a game save is a few KB; this is a generous ceiling against database-stuffing.
+// Security headers. script 'unsafe-inline' is needed for the inline import map; escaping is the real XSS defence and
+// connect-src limits where any injected code could talk to. The static frontend (Vercel) sets the same policy in vercel.json.
+const CONNECT = ["'self'", 'https://du-life.onrender.com', 'wss://du-life.onrender.com'];
+const CSP = [`default-src 'self'`, `base-uri 'none'`, `frame-ancestors 'none'`, `object-src 'none'`, `form-action 'none'`, `img-src 'self' data: blob:`, `style-src 'self' 'unsafe-inline' https://fonts.googleapis.com`, `font-src 'self' https://fonts.gstatic.com`, `script-src 'self' 'unsafe-inline'`, `connect-src ${CONNECT.join(' ')}`].join('; ');
 
 /* ---------------- storage ---------------- */
 function fileStore(file) {
@@ -41,6 +54,9 @@ function fileStore(file) {
     async userByName(n) { return d.users.find(u => u.uname === n) || null; },
     async userById(id) { return int(id) ? d.users.find(u => u.id === int(id)) || null : null; },
     async updateUser(id, f) { const u = d.users.find(x => x.id === id); if (u) Object.assign(u, f); save(); },
+    async setWallet(id, wallet, wcredit) { const u = d.users.find(x => x.id === id); if (u) { u.wallet = wallet; if (wcredit != null) u.wcredit = wcredit; } save(); },
+    async debitWallet(id, amount) { const u = d.users.find(x => x.id === id); if (!u || (u.wallet || 0) < amount) return false; u.wallet = (u.wallet || 0) - amount; save(); return (u.wallet || 0); },
+    async creditWallet(id, amount) { const u = d.users.find(x => x.id === id); if (u) { u.wallet = (u.wallet || 0) + amount; save(); return u.wallet; } return 0; },
     async roomMates(hall, room) { return d.users.filter(u => u.hall === hall && u.room === room); },
     async roomCounts(hall) { const c = {}; for (const u of d.users) if (u.hall === hall) c[u.room] = (c[u.room] || 0) + 1; return c; },
     async rels(id) { return d.rels.filter(r => r.a === id || r.b === id); },
@@ -59,6 +75,7 @@ function fileStore(file) {
     async blocks(id) { return d.blocks.filter(x => x.a === id || x.b === id); },
     async addTx(src, dst, amount, note) { d.tx.push({ id: d.tx.length + 1, src, dst, amount, note, ts: Date.now(), claimed: false }); save(); },
     async claimTx(dst) { const l = d.tx.filter(t => t.dst === dst && !t.claimed); l.forEach(t => t.claimed = true); if (l.length) save(); return l; },
+    async receivedToday(dst) { const since = Date.now() - 864e5; return d.tx.filter(t => t.dst === dst && t.ts > since).reduce((a, t) => a + t.amount, 0); },
     async addPost(uid, name, text) { const p = { id: d.pseq++, uid, name, text, ts: Date.now() }; d.posts.push(p); if (d.posts.length > 3000) d.posts.splice(0, 500); save(); return p; },
     async posts(me, before) { const l = d.posts.filter(p => !before || p.id < before).slice(-40).reverse(); return l.map(p => ({ ...p, likes: d.likes.filter(x => x.pid === p.id).length, liked: d.likes.some(x => x.pid === p.id && x.uid === me) })); },
     async post(id) { return int(id) ? d.posts.find(p => p.id === int(id)) || null : null; },
@@ -81,14 +98,19 @@ async function pgStore(url) {
     create table if not exists likes(pid int, uid int, primary key(pid,uid));
     create index if not exists users_room on users(hall, room);
     alter table users alter column room type text using room::text;
-    alter table reports add column if not exists resolved boolean default false;`);
+    alter table reports add column if not exists resolved boolean default false;
+    alter table users add column if not exists wallet bigint default 5000;
+    alter table users add column if not exists wcredit bigint;`);
   const q = (s, p) => pool.query(s, p).then(r => r.rows);
   const key = (a, b) => a < b ? [a, b] : [b, a];
   return {
-    async createUser(u) { const r = await q('insert into users(uname,name,pass,gender,dob,dept,level,hall,room,look,state,created) values($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) returning id', [u.uname, u.name, u.pass, u.gender, u.dob, u.dept, u.level, u.hall, u.room, u.look, u.state, u.created]); u.id = r[0].id; return u; },
+    async createUser(u) { const r = await q('insert into users(uname,name,pass,gender,dob,dept,level,hall,room,look,state,created,wallet,wcredit) values($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) returning id', [u.uname, u.name, u.pass, u.gender, u.dob, u.dept, u.level, u.hall, u.room, u.look, u.state, u.created, u.wallet, u.wcredit]); u.id = r[0].id; return u; },
     async userByName(n) { return (await q('select * from users where uname=$1', [n]))[0] || null; },
     async userById(id) { return int(id) ? (await q('select * from users where id=$1', [int(id)]))[0] || null : null; },
     async updateUser(id, f) { const k = Object.keys(f); if (!k.length) return; await q(`update users set ${k.map((x, i) => `${x}=$${i + 2}`).join(',')} where id=$1`, [id, ...k.map(x => f[x])]); },
+    async setWallet(id, wallet, wcredit) { await q('update users set wallet=$2, wcredit=$3 where id=$1', [id, wallet, wcredit]); },
+    async debitWallet(id, amount) { const r = await q('update users set wallet=wallet-$2 where id=$1 and wallet>=$2 returning wallet', [id, amount]); return r.length ? +r[0].wallet : false; },
+    async creditWallet(id, amount) { const r = await q('update users set wallet=wallet+$2 where id=$1 returning wallet', [id, amount]); return r.length ? +r[0].wallet : 0; },
     async roomMates(hall, room) { return q('select * from users where hall=$1 and room=$2', [hall, room]); },
     async roomCounts(hall) { const r = await q('select room, count(*)::int n from users where hall=$1 group by room', [hall]); const c = {}; r.forEach(x => c[x.room] = x.n); return c; },
     async rels(id) { return q('select * from rels where a=$1 or b=$1', [id]); },
@@ -107,6 +129,7 @@ async function pgStore(url) {
     async blocks(id) { return q('select * from blocks where a=$1 or b=$1', [id]); },
     async addTx(src, dst, amount, note) { await q('insert into tx(src,dst,amount,note,ts) values($1,$2,$3,$4,$5)', [src, dst, amount, note, Date.now()]); },
     async claimTx(dst) { return q('update tx set claimed=true where dst=$1 and claimed=false returning *', [dst]); },
+    async receivedToday(dst) { return +((await q('select coalesce(sum(amount),0)::bigint s from tx where dst=$1 and ts>$2', [dst, Date.now() - 864e5]))[0].s); },
     async addPost(uid, name, text) { return (await q('insert into posts(uid,name,text,ts) values($1,$2,$3,$4) returning *', [uid, name, text, Date.now()]))[0]; },
     async posts(me, before) { return q(`select p.*, (select count(*)::int from likes l where l.pid=p.id) likes, exists(select 1 from likes l where l.pid=p.id and l.uid=$1) liked from posts p ${before ? 'where p.id < $2' : ''} order by p.id desc limit 40`, before ? [me, before] : [me]); },
     async post(id) { return int(id) ? (await q('select * from posts where id=$1', [int(id)]))[0] || null : null; },
@@ -124,7 +147,14 @@ const makeToken = id => { const p = `${id}.${Date.now() + 1000 * 60 * 60 * 24 * 
 function readToken(t) { t = String(t || ''); const i = t.lastIndexOf('.'); if (i < 1) return null; const p = t.slice(0, i), a = Buffer.from(sign(p)), b = Buffer.from(t.slice(i + 1)); if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null; const [id, exp] = p.split('.').map(Number); return exp > Date.now() ? int(id) || null : null; }
 // pub() is what other players may see: no date of birth and no room number.
 const pub = u => ({ id: u.id, name: u.name, gender: u.gender, dept: u.dept, level: u.level, hall: u.hall, look: cleanLook(typeof u.look === 'string' ? JSON.parse(u.look || '{}') : u.look, u.gender) });
-const me = u => ({ ...pub(u), room: u.room, adult: ageFrom(u.dob) >= 18 });
+const me = u => ({ ...pub(u), room: u.room, adult: ageFrom(u.dob) >= 18, wallet: Math.max(0, Math.floor(+u.wallet || 0)) });
+// Credits any whole weeks of stipend the player has not yet collected (capped), persists it, and returns the balance.
+async function settleWallet(u) {
+  const now = Date.now(), last = +u.wcredit || +u.created || now;
+  const weeks = Math.min(WALLET.capWeeks, Math.floor((now - last) / (7 * 864e5)));
+  if (weeks > 0) { const add = weeks * WALLET.stipend, wc = last + weeks * 7 * 864e5; await store.setWallet(u.id, (+u.wallet || 0) + add, wc); u.wallet = (+u.wallet || 0) + add; u.wcredit = wc; }
+  return Math.max(0, Math.floor(+u.wallet || 0));
+}
 const clean = (s, n) => String(s || '').replace(/[\u0000-\u001f<>]/g, '').trim().slice(0, n);
 
 /* ---------------- http ---------------- */
@@ -139,6 +169,7 @@ app.use((req, res, next) => {
   if (req.method === 'OPTIONS') return res.status(204).end();
   next();
 });
+app.use((req, res, next) => { res.setHeader('X-Frame-Options', 'DENY'); res.setHeader('Referrer-Policy', 'no-referrer'); res.setHeader('Content-Security-Policy', CSP); next(); });
 app.use(express.json({ limit: '300kb' }));
 app.use((err, req, res, next) => err ? res.status(err.status || 400).json({ error: 'Bad request.' }) : next());
 app.use((req, res, next) => { res.setHeader('X-Content-Type-Options', 'nosniff'); next(); });
@@ -175,7 +206,7 @@ app.post('/api/register', wrap(async (req, res) => {
   const room = String(b.room || '').toUpperCase(); if (!ROOMS.includes(room)) return res.status(400).json({ error: 'Choose a room, like A1 or B4.' });
   if ((await store.roomMates(hall.id, room)).length >= ROOM_CAP) return res.status(400).json({ error: `Room ${room} is full. Pick another room.` });
   if (await store.userByName(uname)) return res.status(400).json({ error: 'That username is taken.' });
-  const u = await store.createUser({ uname, name, pass: hashPw(String(b.password)), gender: b.gender, dob: String(b.dob).slice(0, 10), dept: b.dept, level, hall: hall.id, room, look: JSON.stringify(cleanLook(b.look, b.gender)), state: null, created: Date.now() });
+  const u = await store.createUser({ uname, name, pass: hashPw(String(b.password)), gender: b.gender, dob: String(b.dob).slice(0, 10), dept: b.dept, level, hall: hall.id, room, look: JSON.stringify(cleanLook(b.look, b.gender)), state: null, created: Date.now(), wallet: WALLET.start, wcredit: Date.now() });
   limited('reg' + ip, LIMITS.signupsPerIp, 3600e3);
   res.json({ token: makeToken(u.id), user: me(u), state: null });
 }));
@@ -185,10 +216,11 @@ app.post('/api/login', wrap(async (req, res) => {
   const u = uname && await store.userByName(uname);
   if (!u || !checkPw(String(req.body?.password || '').slice(0, 100), u.pass)) { limited('logip' + ip, 1e9, 600e3); limited('logu' + uname, 1e9, 600e3); return res.status(400).json({ error: 'Wrong username or password.' }); }
   if (u.banned) return res.status(403).json({ error: 'This account has been banned.' });
-  res.json({ token: makeToken(u.id), user: me(u), state: typeof u.state === 'string' ? JSON.parse(u.state) : u.state });
+  await settleWallet(u); res.json({ token: makeToken(u.id), user: me(u), state: typeof u.state === 'string' ? JSON.parse(u.state) : u.state });
 }));
-app.get('/api/me', auth(async (req, res) => res.json({ user: me(req.u), state: typeof req.u.state === 'string' ? JSON.parse(req.u.state) : req.u.state })));
-app.put('/api/state', auth(async (req, res) => { await store.updateUser(req.u.id, { state: JSON.stringify(req.body?.state || null) }); res.json({ ok: true }); }));
+app.get('/api/me', auth(async (req, res) => { await settleWallet(req.u); res.json({ user: me(req.u), state: typeof req.u.state === 'string' ? JSON.parse(req.u.state) : req.u.state }); }));
+app.get('/api/wallet', auth(async (req, res) => res.json({ balance: await settleWallet(req.u), stipend: WALLET.stipend })));
+app.put('/api/state', auth(async (req, res) => { const str = JSON.stringify(req.body?.state ?? null); if (str.length > STATE_MAX) return res.status(413).json({ error: 'Game save is too large.' }); await store.updateUser(req.u.id, { state: str }); res.json({ ok: true }); }));
 app.put('/api/look', auth(async (req, res) => { const look = cleanLook(req.body?.look, req.u.gender); await store.updateUser(req.u.id, { look: JSON.stringify(look) }); const c = clients.get(req.u.id); if (c) { c.look = look; toScene(c.scene, { t: 'look', id: c.id, look }, c.id); } res.json({ ok: true }); }));
 app.get('/api/user/:id', auth(async (req, res) => { const u = await store.userById(req.params.id); if (!u) return res.status(404).json({ error: 'Not found' }); res.json({ user: { ...pub(u), mate: u.hall === req.u.hall && u.room === req.u.room && u.id !== req.u.id }, online: clients.has(u.id), rel: relView(await store.rels(req.u.id), req.u.id, u.id) }); }));
 function relView(rels, me, other) {
@@ -259,18 +291,38 @@ app.post('/api/transfer', auth(async (req, res) => {
   if (!(amount >= 100 && amount <= 500000)) return res.status(400).json({ error: 'Send between \u20A6100 and \u20A6500,000.' });
   const o = await store.userById(to); if (!o || to === req.u.id) return res.status(400).json({ error: 'Player not found.' });
   if (relView(await store.rels(req.u.id), req.u.id, to).friend?.status !== 'accepted') return res.status(400).json({ error: 'You can only send money to friends.' });
-  if (limited('tx' + req.u.id, 10, 3600e3)) return res.status(429).json({ error: 'Too many transfers. Try again later.' });
+  const ageH = (Date.now() - (+req.u.created || 0)) / 3600e3;
+  if (ageH < SEND_MIN_AGE_H) return res.status(400).json({ error: `New accounts can send money after ${SEND_MIN_AGE_H} hours. You can still receive money.` });
+  const bal = await settleWallet(req.u); // the sender's own balance is checked first
+  if (amount > bal) return res.status(400).json({ error: `Your DU Wallet only has \u20A6${bal.toLocaleString()}. You can send that or less.` });
+  const got = await store.receivedToday(to);
+  if (got + amount > WALLET.recvPerDay) return res.status(400).json({ error: `${o.name} has received the daily limit of \u20A6${WALLET.recvPerDay.toLocaleString()}. Try again tomorrow.` });
+  if (limited('tx' + req.u.id, 20, 3600e3)) return res.status(429).json({ error: 'Too many transfers. Try again later.' });
+  const left = await store.debitWallet(req.u.id, amount);
+  if (left === false) return res.status(400).json({ error: `Your DU Wallet only has \u20A6${bal.toLocaleString()}. You can send that or less.` });
+  req.u.wallet = left;
   await store.addTx(req.u.id, to, amount, note); push(to, { t: 'money', from: req.u.name, amount, note });
-  res.json({ ok: true, msg: `Sent \u20A6${amount.toLocaleString()} to ${o.name}.` });
+  res.json({ ok: true, msg: `Sent \u20A6${amount.toLocaleString()} to ${o.name}.`, balance: left });
 }));
 app.post('/api/transfers/claim', auth(async (req, res) => {
   const l = await store.claimTx(req.u.id); const names = {};
+  const total = l.reduce((a, t) => a + (+t.amount || 0), 0);
+  let balance = await settleWallet(req.u);
+  if (total > 0) balance = await store.creditWallet(req.u.id, total);
   for (const t of l) { if (!names[t.src]) names[t.src] = (await store.userById(t.src))?.name || 'Someone'; }
-  res.json({ tx: l.map(t => ({ amount: t.amount, note: t.note, from: names[t.src], ts: +t.ts })) });
+  res.json({ tx: l.map(t => ({ amount: t.amount, note: t.note, from: names[t.src], ts: +t.ts })), balance });
+}));
+app.post('/api/wallet/cashout', auth(async (req, res) => {
+  const amount = int(req.body?.amount);
+  if (!(amount >= WALLET.min && amount <= WALLET.max)) return res.status(400).json({ error: `Cash out between \u20A6${WALLET.min} and \u20A6${WALLET.max.toLocaleString()}.` });
+  const bal = await settleWallet(req.u);
+  const left = await store.debitWallet(req.u.id, amount);
+  if (left === false) return res.status(400).json({ error: `Your DU Wallet only has \u20A6${bal.toLocaleString()}.` });
+  res.json({ ok: true, amount, balance: left });
 }));
 app.get('/api/posts', auth(async (req, res) => { const bl = new Set((await store.blocks(req.u.id)).map(x => x.a === req.u.id ? x.b : x.a)); res.json({ posts: (await store.posts(req.u.id, +req.query.before || 0)).filter(p => !bl.has(p.uid)).map(p => ({ id: p.id, uid: p.uid, name: p.name, text: p.text, ts: +p.ts, likes: p.likes, liked: !!p.liked })) }); }));
 app.post('/api/posts', auth(async (req, res) => {
-  const text = clean(req.body?.text, 280); if (text.length < 2) return res.status(400).json({ error: 'Write something first.' });
+  const text = unphone(clean(req.body?.text, 280)); if (text.length < 2) return res.status(400).json({ error: 'Write something first.' });
   if (over('post' + req.u.id, 1, 30e3)) return res.status(429).json({ error: 'Wait a few seconds before posting again.' });
   const p = await store.addPost(req.u.id, req.u.name, text); limited('post' + req.u.id, 1, 30e3);
   const str = JSON.stringify({ t: 'post', id: p.id, name: p.name }); for (const c of clients.values()) if (c.ws.readyState === 1 && c.id !== req.u.id && !c.blocks.has(req.u.id)) c.ws.send(str);
@@ -342,6 +394,7 @@ wss.on('connection', async (ws, req) => {
     if (m.t === 'join') {
       const sc = String(m.scene || ''); if (!SCENE_RE.test(sc)) return;
       if (sc.startsWith('room:') && sc !== `room:${c.hall}:${c.room}`) return send(c, { t: 'notice', kind: 'text', text: 'That is not your room.' });
+      if (sc.startsWith('lobby:') && sc !== `lobby:${c.hall}`) return send(c, { t: 'notice', kind: 'text', text: 'You can only enter your own hall of residence.' });
       leave(c); c.scene = sc; c.x = xz(m.x); c.z = xz(m.z); c.ry = xz(m.ry);
       if (!scenes.has(sc)) scenes.set(sc, new Set()); const s = scenes.get(sc);
       send(c, { t: 'scene', scene: sc, players: [...s].map(i => clients.get(i)).filter(o => o && !c.blocks.has(o.id)).map(view) });
@@ -349,7 +402,7 @@ wss.on('connection', async (ws, req) => {
     } else if (m.t === 'pos' && c.scene) {
       c.x = xz(m.x); c.z = xz(m.z); c.ry = xz(m.ry); c.a = ANIMS.includes(m.a) ? m.a : 'idle'; c.dirty = true;
     } else if (m.t === 'chat' && c.scene) {
-      const text = clean(m.text, 160); const now = Date.now(); if (!text || now - c.lastChat < 900) return; c.lastChat = now;
+      const text = unphone(clean(m.text, 160)); const now = Date.now(); if (!text || now - c.lastChat < 900) return; c.lastChat = now;
       toScene(c.scene, { t: 'chat', id: c.id, name: c.name, text });
     } else if (m.t === 'dm') {
       const to = int(m.to), text = clean(m.text, 400); const now = Date.now(); if (!to || !text || now - c.lastChat < 500 || c.blocks.has(to)) return; c.lastChat = now;

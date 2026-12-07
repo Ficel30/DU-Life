@@ -15,6 +15,22 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Baloo+2:wght@600;700;800&family=Nunito:wght@500;600;700;800&display=swap" rel="stylesheet">
 <script src="env.js"></script>
+<script>
+// Lagos Life's most common "game won't load" problem: links opened inside TikTok, Instagram, X or Facebook,
+// and iPhones older than iOS 16.4. Detect both and say what to do instead of showing a blank screen.
+(function () {
+  var ua = navigator.userAgent || '', inApp = /Instagram|FBAN|FBAV|FB_IAB|TikTok|musical_ly|Bytedance|BytedanceWebview|Twitter|Snapchat|Line\//i.test(ua);
+  // only block when the browser can answer the question and says no; very old Chrome cannot ask but does support it
+  var can = !!(window.HTMLScriptElement && HTMLScriptElement.supports), ok = !can || HTMLScriptElement.supports('importmap');
+  window.DU_ENV = { inApp: inApp, ok: ok };
+  if (!ok) document.addEventListener('DOMContentLoaded', function () {
+    var l = document.getElementById('loading'); if (!l) return;
+    l.innerHTML = '<div class="l" style="max-width:420px;padding:20px;text-align:center"><h1 class="logo" style="color:#ffc22e">DU <span style="color:#8fe3a0">Life</span></h1>' +
+      '<p style="color:#fff;font-size:17px;line-height:1.5">This browser can\'t run DU Life.</p><p style="color:#a9bcb1;line-height:1.5">' +
+      (inApp ? 'You opened the link inside an app. Tap the menu (⋯) and choose <b style="color:#fff">Open in browser</b>, or copy the link into Chrome or Safari.' : 'Update your browser, or open the link in Chrome. On iPhone, update to iOS 16.4 or newer.') + '</p></div>';
+  });
+})();
+</script>
 <script type="importmap">{"imports":{"three":"./vendor/three.module.min.js"}}</script>
 <style>
 /* VOICE loud, warm campus game; the 3D world is the picture and the UI floats over it like a phone game
@@ -136,7 +152,7 @@ h1,h2,h3{font-family:'Baloo 2',Nunito,sans-serif;line-height:1.05;margin:0;lette
  #place:not([hidden])~#joy{bottom:calc(46vh + 18px);width:110px;height:110px}
  #place:not([hidden])~#joy i{left:30px;top:30px}
 }
-@media (max-width:560px){#hudL .needs{grid-template-columns:1fr 1fr}.need{grid-template-columns:40px 1fr}.need em{display:none}#hudL{width:56vw}}
+@media (max-width:560px){#hudL .needs{grid-template-columns:1fr 1fr;gap:5px 8px}.need{grid-template-columns:50px 1fr;font-size:11.5px}.need em{display:none}#hudL{width:58vw}}
 </style>
 <style>
 #screen{position:fixed;inset:0;z-index:20;display:grid;place-items:center;padding:16px;overflow:auto}
@@ -336,6 +352,66 @@ table.res{width:100%;border-collapse:collapse;font-size:15px;margin:8px 0}
 .places .btn{white-space:nowrap}
 #mcard:has(#bigmap){width:min(600px,100%)}
 </style>
+<style>
+/* ===== Light, clean theme (Lagos Life style): white cards, soft shadows, icons ===== */
+.glass{background:rgba(255,255,255,.95);color:#1d1a16;border:1px solid rgba(20,40,30,.07);box-shadow:0 10px 28px rgba(10,30,20,.16);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px)}
+.me span{color:#6b7268}
+.need{color:#33402f}.need .bar{background:#e9eee6}.need em{color:#8a9187}.need.low span{color:#c8371e}
+.time b{color:#1d1a16}.time span{color:#6b7268}
+.figs span{color:#6b7268}.figs b{color:#1d1a16}.figs .warn b{color:#c8371e}
+.hb{background:rgba(255,255,255,.95);color:#1d1a16;border:1px solid rgba(20,40,30,.07);box-shadow:0 6px 16px rgba(10,30,20,.14)}
+.hb:hover{background:#f3f7f1}
+.hb .dot{border-color:#fff}
+#chatlog{color:#1d1a16}#chatlog b{color:#16934a}#chatlog .sys{color:#6b7268}
+#chatin{background:#f3f5f1;border:1px solid #dbe3d7;color:#1d1a16}
+.ib2{background:#f3f5f1;border:1px solid #dbe3d7}.ib2:hover{background:#e8eee5}
+#prog .bar{background:#e9eee6}#prog b{color:#1d1a16}
+.x{background:#f0f3ee;color:#1d1a16;border:1px solid #dbe3d7}.x:hover{background:#e4eae0}
+.pop{background:#fff;color:#1d1a16;box-shadow:0 6px 16px rgba(10,30,20,.18)}.pop .p{color:#16934a}.pop .m{color:#c8371e}
+#prompt .btn.dark{background:#fff;color:#1d1a16;box-shadow:0 5px 0 #c9d6c6}
+#joy{background:rgba(255,255,255,.28);border:2px solid rgba(255,255,255,.7)}
+/* activity card */
+#place{border-radius:22px}
+#place .ph{display:grid;grid-template-columns:48px minmax(0,1fr) auto;gap:12px;align-items:center;padding:14px 14px 12px;border-bottom:1px solid #edf1ea}
+#place .pi{width:48px;height:48px;border-radius:15px;background:linear-gradient(150deg,#e9f7ee,#d4efdd);display:grid;place-items:center;font-size:26px}
+#place h2{font:800 21px/1.1 'Baloo 2';color:#1d1a16}
+#place p{margin:2px 0 0;font-size:12.5px;color:#6b7268;line-height:1.3}
+#place .acts{padding:6px 10px 14px;gap:6px}
+#place .grp{font:800 11.5px Nunito;letter-spacing:.06em;text-transform:uppercase;color:#8a9187;margin:10px 6px 2px}
+#place .act{grid-template-columns:42px minmax(0,1fr) auto;gap:10px;padding:8px 10px;background:#fff;border:1px solid #edf1ea;border-radius:15px;color:#1d1a16;min-height:58px}
+#place .act:hover{border-color:#9fd6b0;background:#fafdf9}
+#place .act .ai{width:42px;height:42px;border-radius:13px;background:#f2f6ef;display:grid;place-items:center;font-size:21px;grid-row:1}
+#place .act .at{display:grid;gap:1px;min-width:0}
+#place .act b{font:800 15px/1.2 Nunito;color:#1d1a16}
+#place .act small{font-size:12px;color:#6b7268;line-height:1.3;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+#place .act .tm{grid-row:1;grid-column:3;display:grid;justify-items:end;gap:4px;font:800 11.5px Nunito}
+#place .act .tm span{background:#f0f3ee;color:#4c5449;border-radius:8px;padding:2px 7px}
+#place .act .tm .c{background:#fdecea;color:#b3261e}#place .act .tm .gg{background:#e3f5e8;color:#147a3c}
+#place .act.hot{border-color:#ffc22e;background:#fffbee;box-shadow:0 0 0 2px rgba(255,194,46,.25)}
+#place .act.off{opacity:.62;background:#fafbf9}#place .act.off small{color:#b3261e}
+#place .more{border:0;background:none;color:#16934a;font:800 13px Nunito;padding:10px 6px 4px;text-align:left;cursor:pointer}
+#place .none{color:#6b7268;font-size:14px;margin:10px 6px}
+/* on-object chips: tap an object in the scene to see what you can do with it */
+#chips{position:fixed;inset:0;pointer-events:none;z-index:4}
+.chip3{position:absolute;transform:translate(-50%,-100%);pointer-events:auto;display:inline-flex;align-items:center;gap:6px;background:#fff;color:#1d1a16;border:0;border-radius:999px;padding:5px 12px 5px 5px;font:800 13px Nunito;box-shadow:0 6px 16px rgba(10,30,20,.25);white-space:nowrap;cursor:pointer;transition:transform .12s}
+.chip3 span{width:26px;height:26px;border-radius:50%;background:#eef6ef;display:grid;place-items:center;font-size:15px}
+.chip3:hover{transform:translate(-50%,-100%) scale(1.06)}
+.chip3::after{content:'';position:absolute;left:50%;bottom:-5px;width:10px;height:10px;background:#fff;transform:translateX(-50%) rotate(45deg);border-radius:2px}
+/* object menu */
+#omenu{position:fixed;inset:0;z-index:30;background:rgba(8,20,15,.18)}
+#omenu .om{position:absolute;width:min(330px,calc(100vw - 24px));background:#fff;color:#1d1a16;border-radius:20px;box-shadow:0 18px 44px rgba(10,30,20,.3);overflow:hidden;animation:pin .16s ease-out}
+#omenu .oh{display:flex;align-items:center;gap:10px;padding:12px 14px;border-bottom:1px solid #edf1ea}
+#omenu .oh span{width:38px;height:38px;border-radius:12px;background:#eef6ef;display:grid;place-items:center;font-size:20px}
+#omenu .oh b{font:800 18px 'Baloo 2';flex:1}
+#omenu .ol{display:grid;gap:6px;padding:8px 10px 12px;max-height:50vh;overflow:auto}
+#omenu .act{display:grid;grid-template-columns:36px minmax(0,1fr) auto;gap:10px;align-items:center;text-align:left;width:100%;background:#fff;border:1px solid #edf1ea;border-radius:14px;padding:7px 9px;color:#1d1a16;cursor:pointer}
+#omenu .act:hover{border-color:#9fd6b0}
+#omenu .act .ai{width:36px;height:36px;border-radius:11px;background:#f2f6ef;display:grid;place-items:center;font-size:18px}
+#omenu .act b{font:800 14.5px Nunito;display:block}#omenu .act small{font-size:12px;color:#6b7268}
+#omenu .act.off{opacity:.6}#omenu .act.off small{color:#b3261e}
+#omenu .act .tm{display:grid;justify-items:end;gap:3px;font:800 11px Nunito}#omenu .act .tm span{background:#f0f3ee;border-radius:7px;padding:1px 6px}#omenu .act .tm .c{background:#fdecea;color:#b3261e}#omenu .act .tm .gg{background:#e3f5e8;color:#147a3c}
+@media (max-width:700px){#omenu .om{left:12px!important;right:12px;top:auto!important;bottom:12px;width:auto}}
+</style>
 <canvas id="c"></canvas>
 <div id="hud" hidden>
  <div id="hudL" class="glass"></div>
@@ -349,6 +425,8 @@ table.res{width:100%;border-collapse:collapse;font-size:15px;margin:8px 0}
 <div id="prog" class="glass" hidden><b id="progT">Working</b><div class="bar"><i id="progB"></i></div></div>
 <div id="chat" class="glass" hidden><div id="chatlog"></div><div id="chatrow"><input id="chatin" maxlength="160" placeholder="Say something (Enter)" autocomplete="off"><button class="ib2" id="bWave" type="button" title="Wave" aria-label="Wave">👋</button><button class="ib2" id="bDance" type="button" title="Dance" aria-label="Dance">💃</button></div></div>
 <div id="joy" hidden><i></i></div>
+<div id="chips"></div>
+<div id="omenu" hidden></div>
 <div id="pad" hidden></div>
 <div id="screen" hidden></div>
 <div id="modal" hidden><div id="mcard" role="dialog" aria-modal="true"></div></div>

@@ -22,7 +22,8 @@ const I = {
   plus: '<path d="M12 5v14M5 12h14"/>',
   send: '<path d="M4 12 20 4l-6 16-3-7z"/>',
   heart: '<path d="M12 19.5s-7.5-4.4-7.5-9.7A4.3 4.3 0 0 1 12 7.3a4.3 4.3 0 0 1 7.5 2.5c0 5.3-7.5 9.7-7.5 9.7z"/>',
-  x: '<path d="M6 6l12 12M18 6 6 18"/>'
+  x: '<path d="M6 6l12 12M18 6 6 18"/>',
+  cash: '<rect x="3" y="6.5" width="18" height="11" rx="2"/><circle cx="12" cy="12" r="2.6"/><path d="M6.5 9.5v5M17.5 9.5v5"/>'
 };
 const ic = (k, cls = '') => `<svg class="ico ${cls}" viewBox="0 0 24 24" aria-hidden="true">${I[k]}</svg>`;
 const APPS = [
@@ -32,6 +33,7 @@ const APPS = [
   { id: 'buzz', n: 'Buzz', i: 'buzz', c: 'linear-gradient(150deg,#ff7aa8,#d2336c)' },
   { id: 'map', n: 'Map', i: 'map', c: 'linear-gradient(150deg,#45d4c5,#13848a)' },
   { id: 'portal', n: 'Portal', i: 'cap', c: 'linear-gradient(150deg,#a57bff,#5b34c9)' },
+  { id: 'earn', n: 'Hustle', i: 'cash', c: 'linear-gradient(150deg,#7bd88f,#2e8a47)' },
   { id: 'diary', n: 'Diary', i: 'book', c: 'linear-gradient(150deg,#ff9b5e,#d2552d)' },
   { id: 'set', n: 'Settings', i: 'gear', c: 'linear-gradient(150deg,#9aa7b0,#56626b)' }
 ];
@@ -40,6 +42,8 @@ export function createPad(G) {
   const el = document.querySelector('#pad');
   let app = null, sub = null, thread = null, pTab = 'friends', online = [], convos = null, posts = null, buzzNew = false;
   const unread = new Map();
+  let wallet = null; // DU Wallet balance (server-owned). null until first loaded.
+  async function loadWallet() { if (G.offline) { wallet = 0; return 0; } try { wallet = (await G.net.api('wallet')).balance; } catch { wallet = wallet || 0; } return wallet; }
   const unreadN = () => [...unread.values()].reduce((a, b) => a + b, 0);
   const reqN = () => (G.social?.incoming?.length || 0) + (G.social?.dateIn?.length || 0);
   const isOpen = () => !el.hidden;
@@ -61,10 +65,11 @@ export function createPad(G) {
   function home() {
     app = null; sub = null; thread = null;
     const S = G.S, sim = G.sim;
+    if (wallet == null && !G.offline) loadWallet().then(() => { if (!app && isOpen()) home(); });
     const counts = { msg: unreadN(), ppl: reqN(), buzz: buzzNew ? 1 : 0 };
     shell('', `<div class="home">
       <div class="clockbig"><b>${clock(S.hour)}</b><span>${DAYS[sim.dow()]} · ${SEMS[S.sem]} semester · Week ${sim.week()}</span></div>
-      <div class="widget"><div><span>Cash</span><b>${naira(S.money)}</b></div><div><span>Savings</span><b>${naira(S.bank || 0)}</b></div><div><span>CGPA</span><b>${sim.cg()}</b></div></div>
+      <div class="widget"><div><span>Cash</span><b>${naira(S.money)}</b></div><div><span>DU Wallet</span><b>${G.offline ? 'Online' : wallet == null ? '…' : naira(wallet)}</b></div><div><span>CGPA</span><b>${sim.cg()}</b></div></div>
       <div class="apps">${APPS.map(a => `<button type="button" class="app" data-app="${a.id}"><span class="aic" style="background:${a.c}">${ic(a.i)}${counts[a.id] ? `<em>${counts[a.id] > 9 ? '9+' : counts[a.id]}</em>` : ''}</span><span>${a.n}</span></button>`).join('')}</div>
       <p class="tip">${esc(sim.hint() || 'Tip: savings in the Campus Bank grow 1.5% every Monday.')}</p></div>`);
   }
@@ -78,7 +83,7 @@ export function createPad(G) {
   function go(id, arg) {
     app = id; sub = null;
     if (id === 'map') { close(); G.bigMap(); return; }
-    ({ msg: msgApp, ppl: peopleApp, bank: bankApp, buzz: buzzApp, portal: portalApp, diary: diaryApp, set: setApp }[id])(arg);
+    ({ msg: msgApp, ppl: peopleApp, bank: bankApp, buzz: buzzApp, portal: portalApp, diary: diaryApp, set: setApp, earn: earnApp }[id])(arg);
   }
   const needOnline = what => `<div class="blank">${ic('msg', 'big')}<b>${what} needs the online game</b><p>Play at the live link with an account to message real students, see who is online and post on Buzz. Everything else on the Pad works here.</p></div>`;
 
@@ -169,48 +174,64 @@ export function createPad(G) {
   }
 
   /* ---------- Bank ---------- */
-  function bankApp(view) {
-    const S = G.S, sim = G.sim; sub = view || null;
+  async function bankApp(view) {
+    const S = G.S; sub = view || null;
     if (view === 'send') return sendMoney();
-    const tx = (S.tx || []).slice(0, 25);
-    shell('Campus Bank', `<div class="card">
-      <div class="ct"><span>DU CAMPUS BANK</span><span>Savings</span></div>
-      <b class="bal">${naira(S.bank || 0)}</b>
-      <div class="cf"><span>${esc(G.acct.name)}</span><span>Cash in hand <b>${naira(S.money)}</b></span></div></div>
-      <div class="info"><div><span>Weekly allowance</span><b>${naira(sim.allow())}</b><small>Lands every Monday</small></div><div><span>Interest</span><b>1.5% / week</b><small>Paid on savings every Monday</small></div></div>
-      <div class="amt"><label for="pAmt">Amount</label><div class="amtrow"><span>₦</span><input id="pAmt" inputmode="numeric" placeholder="0" autocomplete="off"></div>
-      <div class="chips">${[1000, 5000, 10000, 20000].map(n => `<button type="button" class="chip" data-q="${n}">${naira(n)}</button>`).join('')}<button type="button" class="chip" data-q="all">All cash</button></div>
-      <div class="two"><button class="btn" type="button" id="pDep">Save</button><button class="btn alt" type="button" id="pWd">Withdraw</button></div>
-      <button class="btn dark wide" type="button" id="pSend">${ic('send', 'tiny')} Send money to a friend</button></div>
+    if (view === 'cashout') return cashOut();
+    shell('DU Wallet', `<div class="card">
+      <div class="ct"><span>DU WALLET</span><span>Send &amp; receive</span></div>
+      <b class="bal">${G.offline ? 'Online only' : wallet == null ? '…' : naira(wallet)}</b>
+      <div class="cf"><span>${esc(G.acct.name)}</span><span>Spending cash <b>${naira(S.money)}</b></span></div></div>
+      <p class="empty">Your Wallet is money you can send to friends. It fills up with a weekly credit and with money people send you. Cash it out to spend around campus.</p>
+      <div class="two"><button class="btn" type="button" id="pSend">${ic('send', 'tiny')} Send to a friend</button><button class="btn alt" type="button" id="pCash">Cash out to spend</button></div>
+      <div class="info"><div><span>Weekly credit</span><b>${naira(G.walletStipend())}</b><small>Added every week, automatically</small></div><div><span>Spending cash</span><b>${naira(S.money)}</b><small>Allowance &amp; what you earn on campus</small></div></div>
       <h3 class="sec">Activity</h3>
-      <div class="txl">${tx.length ? tx.map(t => `<div class="tx"><div><b>${esc(t.t)}</b><span>${esc(t.w)}</span></div><em class="${t.a >= 0 ? 'in' : 'out'}">${t.a >= 0 ? '+' : '−'}${naira(Math.abs(t.a))}</em></div>`).join('') : '<p class="empty">No activity yet. Your allowance shows here every Monday.</p>'}</div>`);
-    const inp = document.querySelector('#pAmt');
-    const amt = () => Math.floor(+String(inp.value).replace(/[^\d]/g, '') || 0);
-    inp.oninput = () => { const v = amt(); inp.value = v ? v.toLocaleString('en-NG') : ''; };
-    document.querySelectorAll('[data-q]').forEach(x => x.onclick = () => { const v = x.dataset.q === 'all' ? S.money : +x.dataset.q; inp.value = v ? v.toLocaleString('en-NG') : ''; });
-    const done = (err, ok) => { if (err) { G.toast(err, 'bad'); return; } G.toast(ok, 'good'); G.changed(); bankApp(); };
-    document.querySelector('#pDep').onclick = () => { const v = amt(); if (!v) return G.toast('Type an amount first.', 'bad'); done(sim.deposit(v), `Saved ${naira(v)}.`); };
-    document.querySelector('#pWd').onclick = () => { const v = amt(); if (!v) return G.toast('Type an amount first.', 'bad'); done(sim.withdraw(v), `Withdrew ${naira(v)}.`); };
+      <div class="txl">${(S.tx || []).length ? (S.tx || []).slice(0, 25).map(t => `<div class="tx"><div><b>${esc(t.t)}</b><span>${esc(t.w)}</span></div><em class="${t.a >= 0 ? 'in' : 'out'}">${t.a >= 0 ? '+' : '−'}${naira(Math.abs(t.a))}</em></div>`).join('') : '<p class="empty">No activity yet.</p>'}</div>`);
+    if (wallet == null && !G.offline) loadWallet().then(() => { if (app === 'bank' && !sub) bankApp(); });
     document.querySelector('#pSend').onclick = () => bankApp('send');
+    document.querySelector('#pCash').onclick = () => bankApp('cashout');
+  }
+  function cashOut() {
+    const S = G.S; sub = 'cashout';
+    if (G.offline) { shell('Cash out', needOnline('The DU Wallet')); return; }
+    shell('Cash out', `<p class="empty">Move money from your DU Wallet into spending cash you can use around campus.</p>
+      <div class="card"><div class="ct"><span>DU WALLET</span><span>Available</span></div><b class="bal">${wallet == null ? '…' : naira(wallet)}</b></div>
+      <div class="f2"><label for="pCo">Amount</label><div class="amtrow"><span>₦</span><input id="pCo" inputmode="numeric" placeholder="0"></div></div>
+      <div class="chips">${[1000, 5000, 10000].map(n => `<button type="button" class="chip" data-co="${n}">${naira(n)}</button>`).join('')}<button type="button" class="chip" data-co="all">All</button></div>
+      <button class="btn wide" type="button" id="pCoGo">Cash out</button>`);
+    const inp = document.querySelector('#pCo');
+    inp.oninput = () => { const v = +inp.value.replace(/[^\d]/g, '') || 0; inp.value = v ? v.toLocaleString('en-NG') : ''; };
+    document.querySelectorAll('[data-co]').forEach(x => x.onclick = () => { const v = x.dataset.co === 'all' ? (wallet || 0) : +x.dataset.co; inp.value = v ? v.toLocaleString('en-NG') : ''; });
+    document.querySelector('#pCoGo').onclick = async () => {
+      const amount = +inp.value.replace(/[^\d]/g, '') || 0;
+      if (amount < 100) return G.toast('Cash out at least ₦100.', 'bad');
+      if (wallet != null && amount > wallet) return G.toast('Your DU Wallet does not have that much.', 'bad');
+      const btn = document.querySelector('#pCoGo'); btn.disabled = true;
+      try { const r = await G.net.api('wallet/cashout', { amount }); wallet = r.balance; S.money += r.amount; G.sim.txLog('Cashed out to spending', -r.amount); G.toast(`Cashed out ${naira(r.amount)} to spending cash.`, 'good'); G.changed(true); bankApp(); }
+      catch (e) { btn.disabled = false; G.toast(e.message, 'bad'); }
+    };
   }
   function sendMoney() {
     const S = G.S; sub = 'send';
     if (G.offline) { shell('Send money', needOnline('Sending money')); return; }
     const fr = (G.social?.friends || []);
-    shell('Send money', fr.length ? `<p class="empty">Send cash to a friend. It lands in their pocket the next time they are online.</p>
+    shell('Send money', fr.length ? `<p class="empty">Send from your DU Wallet. It reaches them the next time they open the game.</p>
+      <div class="notice"><b>⚠️ Stay safe</b><span>DU Wallet money is game money only. Nobody can buy it or cash it out for real naira. If anyone offers to, or promises to “pay you back” in real money, it is a scam. Only send money to people you know.</span></div>
+      <div class="card"><div class="ct"><span>DU WALLET</span><span>Available</span></div><b class="bal">${wallet == null ? '…' : naira(wallet)}</b></div>
       <div class="f2"><label for="pTo">To</label><select id="pTo">${fr.map(f => `<option value="${f.id}">${esc(f.name)} · ${f.level}L</option>`).join('')}</select></div>
-      <div class="f2"><label for="pAm2">Amount (you have ${naira(S.money)})</label><div class="amtrow"><span>₦</span><input id="pAm2" inputmode="numeric" placeholder="0"></div></div>
+      <div class="f2"><label for="pAm2">Amount</label><div class="amtrow"><span>₦</span><input id="pAm2" inputmode="numeric" placeholder="0"></div></div>
       <div class="f2"><label for="pNo">Note (optional)</label><input id="pNo" maxlength="80" placeholder="For the suya"></div>
       <button class="btn wide" type="button" id="pGo">Send</button>` : `<div class="blank">${ic('bank', 'big')}<b>Add a friend first</b><p>You can only send money to people on your friends list.</p><button class="btn sm" type="button" data-app="ppl">Find people</button></div>`);
+    if (wallet == null) loadWallet().then(() => { if (sub === 'send') sendMoney(); });
     const go = document.querySelector('#pGo'); if (!go) return;
     const a2 = document.querySelector('#pAm2'); a2.oninput = () => { const v = +a2.value.replace(/[^\d]/g, '') || 0; a2.value = v ? v.toLocaleString('en-NG') : ''; };
     go.onclick = async () => {
       const amount = +a2.value.replace(/[^\d]/g, '') || 0, to = +document.querySelector('#pTo').value, note = document.querySelector('#pNo').value.trim();
       if (amount < 100) return G.toast('Send at least ₦100.', 'bad');
-      if (amount > S.money) return G.toast('You do not have that much cash.', 'bad');
-      go.disabled = true; S.money -= amount;
-      try { const r = await G.net.api('transfer', { to, amount, note }); const nm = fr.find(f => f.id === to)?.name || 'friend'; G.sim.txLog(`Sent to ${nm}`, -amount); G.toast(r.msg, 'good'); G.changed(true); bankApp(); }
-      catch (e) { S.money += amount; go.disabled = false; G.toast(e.message, 'bad'); }
+      if (wallet != null && amount > wallet) return G.toast('Your DU Wallet does not have that much. Cash in is weekly, or wait for money owed to you.', 'bad');
+      go.disabled = true;
+      try { const r = await G.net.api('transfer', { to, amount, note }); if (r.balance != null) wallet = r.balance; const nm = fr.find(f => f.id === to)?.name || 'friend'; G.sim.txLog(`Sent to ${nm}`, -amount); G.toast(r.msg, 'good'); G.changed(true); bankApp(); }
+      catch (e) { go.disabled = false; G.toast(e.message, 'bad'); }
     };
   }
 
@@ -244,6 +265,27 @@ export function createPad(G) {
       ${cs.length ? `<div class="txl">${cs.map((c, i) => `<div class="tx"><div><b>${esc(c.c)}</b><span>${esc(c.t)}</span></div><em class="${S.barred.includes(i) ? 'out' : ''}">${S.barred.includes(i) ? 'Barred' : c.u + ' units'}</em></div>`).join('')}</div>` : '<p class="empty">No courses this semester.</p>'}
       <button class="btn wide" type="button" id="pTr">Full transcript</button>`);
     document.querySelector('#pTr').onclick = () => G.transcript();
+  }
+
+  /* ---------- Hustle: every way to make money, and where ---------- */
+  const JOBS = [
+    { t: 'Weekly allowance', w: 'Automatic, every Monday', pay: () => naira(G.sim.allow()) + ' / week', note: 'Spending cash from home.' },
+    { t: 'DU Wallet credit', w: 'Automatic, every week', pay: () => naira(G.walletStipend()) + ' / week', note: 'Send it to friends or cash it out.' },
+    { t: 'Tutor junior students', w: 'University Library', go: 'library', pay: () => '₦3,500', note: 'Needs knowledge 45+.' },
+    { t: 'Freelance web gig', w: 'ICT Centre', go: 'ict', pay: () => '₦6,000+', note: 'Needs tech skill 30+. Learn to code there first.' },
+    { t: 'Bursary student assistant', w: 'Senate Building', go: 'senate', pay: () => '₦4,500', note: 'Weekdays, 8am to 3pm.' },
+    { t: 'Kitchen part-time', w: 'University Cafeteria', go: 'caf', pay: () => '₦3,000', note: 'Evenings, 5pm to 9pm. Free food after.' },
+    { t: 'Sell data and airtime (POS)', w: 'Gate Shops', go: 'market', pay: () => '₦1,500+', note: '8am to 8pm. Pays more as your hustle grows.' },
+    { t: 'Sell snacks in the hostel', w: 'Your hall common room', go: 'hall', pay: () => '₦900+ a pack', note: 'Buy 10 packs at the Gate Shops first.' },
+    { t: () => (G.acct?.gender === 'F' ? 'Braid' : 'Barb') + ' hair for hall mates', w: 'Your hall common room', go: 'hall', pay: () => '₦2,500+', note: 'Needs hustle skill 15.' },
+    { t: "Wash a senior's clothes", w: 'Your room bathroom', go: 'hall', pay: () => '₦2,000', note: 'Hard work, but money is money.' },
+    { t: 'SIWES shift', w: 'ICT Centre', go: 'ict', pay: () => '₦4,000 a day', note: 'Only in 300 level, Omega semester.' },
+    { t: 'Call home', w: 'Senate Building, Records', go: 'senate', pay: () => 'Luck', note: 'Once a week. Parents may send money.' }
+  ];
+  function earnApp() {
+    shell('Hustle', `<p class="empty">Ways to make money on campus. Tap Go to walk there.</p>
+      <div class="txl">${JOBS.map((j, i) => `<div class="tx"><div><b>${esc(typeof j.t === 'function' ? j.t() : j.t)}</b><span>${esc(j.w)} · ${esc(j.note)}</span></div><div style="display:grid;justify-items:end;gap:5px"><em class="in">${esc(j.pay())}</em>${j.go ? `<button class="btn sm" type="button" data-go="${i}">Go</button>` : ''}</div></div>`).join('')}</div>`);
+    document.querySelectorAll('#padB [data-go]').forEach(b => b.onclick = () => { const j = JOBS[+b.dataset.go]; close(); G.goTo(j.go); });
   }
 
   /* ---------- Diary ---------- */
@@ -282,5 +324,5 @@ export function createPad(G) {
   // keep the status bar clock and home screen fresh
   setInterval(() => { if (!isOpen()) return; const b = el.querySelector('.sbar b'); if (b) b.textContent = clock(G.S.hour); if (!app) { const c = el.querySelector('.clockbig b'); if (c) c.textContent = clock(G.S.hour); } }, 1000);
 
-  return { open, close, isOpen, badges, onDm, onPost, openThread: id => open('msg', id), refreshPeople: () => { if (isOpen() && app === 'ppl') peopleApp(pTab); } };
+  return { open, close, isOpen, badges, onDm, onPost, openThread: id => open('msg', id), refreshPeople: () => { if (isOpen() && app === 'ppl') peopleApp(pTab); }, setWallet: v => { wallet = v; if (isOpen() && app === 'bank' && !sub) bankApp(); else if (isOpen() && !app) home(); }, loadWallet };
 }

@@ -96,12 +96,21 @@ export function createAvatar(look = {}) {
   if (L.outfit === 'casual' || L.outfit === 'corporate') torso.add(M(box(0.24, 0.3, 0.1), mat(L.outfit === 'corporate' ? '#3b2b20' : '#7a5230'), 0, 0.32, -0.17)); // backpack/bag
 
   let anim = 'idle', ph = Math.random() * 6, tag = null, bub = null, bubT = 0;
+  // a ball for football / basketball moves, hidden otherwise
+  const ball = new THREE.Mesh(sph(0.12, 12, 8), new THREE.MeshStandardMaterial({ color: '#f4f4f4', roughness: 0.6 })); ball.castShadow = true; ball.visible = false; root.add(ball);
+  // a small cup used when bathing (bucket bath: pour water over yourself)
+  const cupM = new THREE.Mesh(cyl(0.06, 0.05, 0.1, 10), mat('#ffc22e')); cupM.visible = false; arms[1].add(cupM); cupM.position.set(0, -0.62, 0.04);
+  const SPORT = { kick: '#f4f4f4', dribble: '#e8762b', shoot: '#e8762b' };
   const A = {
     root, look: L,
-    setAnim(a) { if (a === anim) return; anim = a; body.rotation.set(0, 0, 0); body.position.set(0, 0, 0); },
+    setAnim(a) {
+      if (a === anim) return; anim = a; body.rotation.set(0, 0, 0); body.position.set(0, 0, 0); torso.rotation.set(0, 0, 0);
+      ball.visible = !!SPORT[a]; if (SPORT[a]) ball.material.color.set(SPORT[a]);
+      cupM.visible = a === 'bath';
+    },
     get anim() { return anim; },
     update(dt, speed = 0) {
-      ph += dt * (anim === 'walk' || anim === 'run' ? 3 + speed * 1.25 : 2);
+      ph += dt * (anim === 'walk' || anim === 'run' ? 3 + speed * 1.25 : anim === 'kick' || anim === 'dribble' ? 9 : anim === 'bath' || anim === 'wash' ? 5 : 2);
       const s = Math.sin(ph);
       if (anim === 'walk' || anim === 'run') {
         const a = anim === 'run' ? 0.85 : 0.55;
@@ -128,6 +137,43 @@ export function createAvatar(look = {}) {
       } else if (anim === 'study') {
         legs[0].rotation.x = legs[1].rotation.x = -1.45; body.position.y = -0.46 * H;
         arms[0].rotation.set(-1.1, 0, 0.2); arms[1].rotation.set(-1.1 + s * 0.05, 0, -0.2); torso.rotation.set(0.25, 0, 0);
+      } else if (anim === 'bath') {
+        // scrub with the left hand in circles; every few seconds lift the cup and pour water over the head
+        const pour = (ph % 12) > 9;
+        legs[0].rotation.x = legs[1].rotation.x = 0; body.position.y = 0;
+        torso.rotation.set(pour ? -0.05 : 0.18, Math.sin(ph * 0.5) * 0.15, 0);
+        arms[0].rotation.set(-1.2 + Math.cos(ph) * 0.35, 0, 0.5 + Math.sin(ph) * 0.35);
+        arms[1].rotation.set(pour ? -2.9 : -0.5 + s * 0.1, 0, pour ? 0.2 : -0.3);
+      } else if (anim === 'wash') {
+        // crouched over the basin, both hands rubbing clothes back and forth
+        legs[0].rotation.x = legs[1].rotation.x = -1.25; body.position.y = -0.42 * H;
+        torso.rotation.set(0.55, 0, 0);
+        arms[0].rotation.set(-1.0 + s * 0.35, 0, 0.25); arms[1].rotation.set(-1.0 - s * 0.35, 0, -0.25);
+      } else if (anim === 'kick') {
+        // jog with the ball at your feet; a strong kick every stride cycle
+        const k = Math.max(0, Math.sin(ph * 0.5)), kick = k > 0.92;
+        legs[0].rotation.x = kick ? -1.3 : s * 0.8; legs[1].rotation.x = -s * 0.8;
+        arms[0].rotation.set(-s * 0.7, 0, -0.25); arms[1].rotation.set(s * 0.7, 0, 0.25);
+        body.position.y = Math.abs(Math.cos(ph)) * 0.06; torso.rotation.set(0.15, s * 0.08, 0);
+        ball.position.set(0.12, 0.12 + Math.abs(Math.sin(ph)) * 0.05, 0.42 + (kick ? 0.9 : k * 0.25));
+        ball.rotation.x += dt * 12;
+      } else if (anim === 'dribble') {
+        // run while bouncing the ball with the right hand
+        legs[0].rotation.x = s * 0.75; legs[1].rotation.x = -s * 0.75;
+        arms[0].rotation.set(-s * 0.6, 0, -0.2); const b = Math.abs(Math.sin(ph * 0.6));
+        arms[1].rotation.set(-0.7 + b * 0.5, 0, -0.35);
+        body.position.y = Math.abs(Math.cos(ph)) * 0.06; torso.rotation.set(0.12, 0, 0);
+        ball.position.set(0.34, 0.13 + b * 0.75, 0.22);
+      } else if (anim === 'shoot') {
+        // crouch, jump with arms up, release the ball in an arc, then reset
+        const t = (ph % (Math.PI * 2)) / (Math.PI * 2);
+        const crouch = t < 0.3, air = t >= 0.3 && t < 0.55;
+        legs[0].rotation.x = legs[1].rotation.x = crouch ? -0.7 : 0;
+        body.position.y = crouch ? -0.18 : air ? Math.sin((t - 0.3) / 0.25 * Math.PI) * 0.35 : 0;
+        const up = crouch ? -1.4 : -2.9;
+        arms[0].rotation.set(up, 0, 0.1); arms[1].rotation.set(up, 0, -0.1); torso.rotation.set(0, 0, 0);
+        if (t < 0.5) ball.position.set(0, crouch ? 1.15 : 1.55 + body.position.y + 0.55, 0.25);
+        else { const f = (t - 0.5) / 0.5; ball.position.set(0, 2.2 + Math.sin(f * Math.PI) * 1.4, 0.25 + f * 4.5); }
       } else {
         legs[0].rotation.x = legs[1].rotation.x = 0; arms[0].rotation.set(0, 0, -0.07 - s * 0.01); arms[1].rotation.set(0, 0, 0.07 + s * 0.01);
         body.position.y = 0; torso.rotation.set(0, 0, 0); torso.scale.y = 1 + s * 0.006;

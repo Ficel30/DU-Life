@@ -10,6 +10,7 @@ import { createPad } from './pad.js';
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const LKEY = 'dulife3_local', QKEY = 'dulife3_quality';
+const WALLET_STIPEND = 10000; // must match the server's weekly wallet credit (display only)
 const touch = matchMedia('(pointer:coarse)').matches;
 const loadStep = (p, t) => { $('#loadB').style.width = p + '%'; if (t) $('#loadT').textContent = t; };
 
@@ -77,7 +78,7 @@ function screen(h, side = false) { const s = $('#screen'); s.innerHTML = h; s.hi
 function hideScreen() { $('#screen').hidden = true; }
 const fade = (on) => new Promise(r => { $('#fade').classList.toggle('on', on); setTimeout(r, 260); });
 function pops(d) {
-  if (!d) return; const L = { know: 'Knowledge', energy: 'Energy', food: 'Food', vibes: 'Vibes', spirit: 'Spirit', rep: 'Rep', code: 'Tech', hustle: 'Hustle', disc: 'Discipline', fyp: 'Project' };
+  if (!d) return; const L = { know: 'Knowledge', energy: 'Energy', food: 'Food', vibes: 'Vibes', spirit: 'Spirit', hygiene: 'Hygiene', clothes: 'Clean clothes', rep: 'Rep', code: 'Tech', hustle: 'Hustle', disc: 'Discipline', fyp: 'Project' };
   const ch = Object.entries(d).map(([k, v]) => `<i class="${v > 0 ? 'p' : 'm'}">${k === 'money' ? (v > 0 ? '+' : '−') + naira(Math.abs(v)) : (v > 0 ? '+' : '−') + Math.round(Math.abs(v)) + ' ' + L[k]}</i>`);
   if (!ch.length) return; const p = document.createElement('div'); p.className = 'pop'; p.innerHTML = ch.join(''); const b = $('#pops'); b.appendChild(p); while (b.children.length > 3) b.firstChild.remove(); setTimeout(() => p.remove(), 2900);
 }
@@ -192,7 +193,14 @@ function spawnExtras(kind) {
 }
 async function enterDoor(d) {
   if (d.zone) return;
-  if (d.b.hostel) return goScene('lobby:' + d.hall);
+  if (d.b.hostel) {
+    if (!offline && d.hall !== acct.hall) {
+      const h = HALLS.find(x => x.id === d.hall);
+      toast(h && h.g !== acct.gender ? `${h.n} is a ${h.g === 'M' ? "men's" : "women's"} hall. You can't go in.` : 'You can only enter your own hall of residence.', 'bad');
+      return;
+    }
+    return goScene('lobby:' + d.hall);
+  }
   return goScene('b:' + d.id);
 }
 async function exitInterior() {
@@ -208,8 +216,17 @@ function myBedSpot() {
 /* ================= actions ================= */
 function setAnim(a) { curAnim = a; player.setAnim(a); }
 function walkTo(x, z, ghost) { path = [{ x, z, ghost }]; }
+// Spots outdoors (no interior): the pitch, running track, stands, basketball court, hoop and bench.
+const ZSPOTS = (() => { const sp = ZONES.find(z => z.id === 'sports'), ct = ZONES.find(z => z.id === 'court'); return {
+  pitch: { id: 'pitch', x: sp.x, z: sp.z, ry: 0 }, track: { id: 'track', x: sp.x, z: sp.z, ry: 0, chipAt: { x: sp.x - 14, z: sp.z + 9 } },
+  stands: { id: 'stands', x: sp.x + 4, z: sp.z - sp.d / 2 - 3.2, y: 0.6, ry: 0, pose: 'sit', camFront: true, out: { x: sp.x + 4, z: sp.z - sp.d / 2 + 1.5 } },
+  court: { id: 'court', x: ct.x, z: ct.z, ry: 0 }, hoop: { id: 'hoop', x: ct.x, z: ct.z + 8, ry: 0 },
+  bench: { id: 'bench', x: ct.x + 9.4, z: ct.z, y: 0.04, ry: -Math.PI / 2, pose: 'sit', out: { x: ct.x + 8.4, z: ct.z + 2 } }
+}; })();
+let actSpeed = 0; // leg speed for animations while an action moves you around (running, dribbling)
 function hotFor(a) {
-  if (!inter || !a.spot) return null;
+  if (!a.spot) return null;
+  if (!inter) return sceneId === 'campus' ? ZSPOTS[a.spot] || null : null;
   const id = a.spot === 'bed' ? myBedSpot() : a.spot;
   return inter.hot.find(h => h.id === id) || inter.hot.find(h => h.id.startsWith(a.spot));
 }
@@ -220,7 +237,14 @@ async function runAction(a) {
   busy = true;
   try {
     const h = hotFor(a);
-    if (h && a.id !== 'myroom') { walkTo(h.x, h.z + (h.pose === 'sleep' ? 1.3 : 0), true); await waitArrive(); playerPos.set(h.x, h.y || 0, h.z); playerRy = h.ry; }
+    if (h && a.id !== 'myroom') {
+      // inside a room with a bathroom, go through its doorway instead of through the wall
+      const inn = inter?.inner, pts = [];
+      if (inn) { const nowIn = playerPos.x < inn.line, tgtIn = h.x < inn.line; if (nowIn !== tgtIn) for (const q of nowIn ? [inn.in, inn.out] : [inn.out, inn.in]) pts.push({ x: q.x, z: q.z, ghost: true }); }
+      pts.push({ x: h.x, z: h.z + (h.pose === 'sleep' ? 1.3 : 0), ghost: true });
+      path = pts; await waitArrive(); playerPos.set(h.x, h.y || 0, h.z); playerRy = h.ry;
+      if (h.camFront) { cam.tYaw = playerRy; cam.tPitch = 0.32; } // e.g. the stands: look at the player from the pitch, not through the roof
+    }
     if (a.id === 'sleep') {
       setAnim('sleep'); await new Promise(r => setTimeout(r, 700)); await fade(true);
       const d = sim.doAct(a); await new Promise(r => setTimeout(r, 500)); setAnim('idle'); playerPos.y = 0; await fade(false); pops(d);
@@ -228,10 +252,22 @@ async function runAction(a) {
       sim.doAct(a);
     } else {
       setAnim(a.pose || 'idle');
-      const dur = clamp(1.1 + a.h * 0.8, 1.1, 3.6) * 1000; $('#progT').textContent = a.l + '…'; $('#prog').hidden = false; const pb = $('#progB');
-      await new Promise(r => { const t0 = performance.now(); const step = () => { const p = Math.min(1, (performance.now() - t0) / dur); pb.style.width = p * 100 + '%'; if (p < 1) requestAnimationFrame(step); else r(); }; step(); });
+      // moving actions (football, jogging, basketball) last longer so you can watch yourself play
+      const dur = (a.move ? 6.5 : clamp(1.1 + a.h * 0.8, 1.1, 3.6)) * 1000; $('#progT').textContent = a.l + '…'; $('#prog').hidden = false; const pb = $('#progB');
+      const c = { x: playerPos.x, z: playerPos.z }, Rm = a.move || 0, w = Rm ? 5.5 / Rm : 0;
+      if (Rm) actSpeed = 6;
+      await new Promise(r => { const t0 = performance.now(); const step = () => {
+        const el = (performance.now() - t0) / 1000, p = Math.min(1, el * 1000 / dur); pb.style.width = p * 100 + '%';
+        if (Rm) { // run a loop: spiral out from the centre, then go round
+          const rad = Rm * Math.min(1, el / 0.8), th = el * w;
+          playerPos.x = c.x + rad * Math.sin(th); playerPos.z = c.z + rad * Math.cos(th);
+          playerRy = Math.atan2(Math.cos(th), -Math.sin(th)) + (el < 0.8 ? 0 : 0);
+        }
+        if (p < 1) requestAnimationFrame(step); else r(); }; step(); });
+      actSpeed = 0;
       $('#prog').hidden = true; const d = sim.doAct(a); pops(d);
-      if (a.pose === 'sleep' || (playerPos.y > 0.2)) { playerPos.y = 0; playerPos.z += 1.2; }
+      if (h?.out) { playerPos.set(h.out.x, 0, h.out.z); }
+      else if (a.pose === 'sleep' || (playerPos.y > 0.2)) { playerPos.y = 0; playerPos.z += 1.2; }
       setAnim('idle');
     }
   } finally { busy = false; refresh(); save(); }
@@ -240,7 +276,7 @@ async function runAction(a) {
 /* ================= HUD and panels ================= */
 function refresh() {
   if (!sim || !playing) return;
-  const n = [['energy', 'Energy', '#ffc22e'], ['food', 'Food', '#ff8a3d'], ['vibes', 'Vibes', '#ef5d8c'], ['spirit', 'Spirit', '#8fd0f2']];
+  const n = [['energy', 'Energy', '#ffc22e'], ['food', 'Food', '#ff8a3d'], ['vibes', 'Vibes', '#ef5d8c'], ['spirit', 'Spirit', '#8fd0f2'], ['hygiene', 'Hygiene', '#2fbfa8']];
   $('#hudL').innerHTML = `<div class="me">${avChip(acct.look, acct.name).replace('span', 'span').replace('class="av', 'class="av')}<div><b>${esc(acct.name)}</b><span>${S.level}L · ${esc(DEPTS[acct.dept].n)}</span></div></div>
   <div class="needs">${n.map(([k, l, c]) => `<div class="need${S[k] < 25 ? ' low' : ''}"><span>${l}</span><div class="bar"><i style="width:${Math.round(S[k])}%;background:${c}"></i></div><em>${Math.round(S[k])}</em></div>`).join('')}</div>`;
   $('#time').innerHTML = `<b>${SEMS[S.sem]} semester · Week ${sim.week()} · ${DAYS[sim.dow()]} ${clock(S.hour)}</b><span>${sim.phase()} · ${placeName()}</span>`;
@@ -254,17 +290,43 @@ function placeName() {
   if (sceneId.startsWith('lobby:')) return HALLS.find(h => h.id === sceneId.split(':')[1])?.n + ' common room';
   return curBld?.n || '';
 }
+// ---- activity list: clean, grouped, with icons (what you can do here) ----
+const PICON = { room: '🛏️', lobby: '🏠', lecture: '🎓', library: '📚', caf: '🍛', chapel: '⛪', ict: '💻', admin: '🏛️', clinic: '🏥', sports: '⚽', court: '🏀', market: '🛍️' };
+const AICON = [[/^take your bath/i, '🚿'], [/toilet/i, '🚽'], [/wash .*clothes|dry cleaner|plates/i, '🧺'], [/sleep|stay the night/i, '🛏️'], [/nap|sick bay|rest in/i, '😴'],
+  [/football/i, '⚽'], [/jog|track/i, '🏃'], [/basketball|shooting/i, '🏀'], [/stands|bench|watch/i, '🍿'], [/exercise|gym/i, '💪'],
+  [/exam|test/i, '📝'], [/lecture|questions/i, '🎓'], [/tutor|assignments/i, '🧑‍🏫'], [/read|study|handouts|photocopy/i, '📖'], [/project/i, '📐'],
+  [/code|freelance|gig|siwes|movies|wi-fi/i, '💻'], [/chapel|service|prayer|chaplain/i, '🙏'], [/choir/i, '🎵'], [/call home/i, '☎️'], [/bursary|undertaking|transcript/i, '🗂️'],
+  [/nurse/i, '🩺'], [/barb|braid|hair|cut/i, '💈'], [/data and airtime/i, '📶'], [/snack|sell|beg/i, '🛒'], [/outfit/i, '👔'], [/cook|noodle|indomie/i, '🍜'],
+  [/phone/i, '📱'], [/amala|rice|jollof|provisions/i, '🍛'], [/gist|hang out|friends/i, '💬'], [/tv/i, '📺'], [/your room/i, '🚪']];
+const iconOf = a => a.i || (AICON.find(([r]) => r.test(a.l)) || [0, '✨'])[1];
+const metaOf = a => `${a.h ? `<span>${a.h < 1 ? Math.round(a.h * 60) + 'm' : a.h + 'h'}</span>` : ''}${a.cost ? `<span class="c">−${naira(a.cost)}</span>` : ''}${a.earn ? `<span class="gg">+${typeof a.earn === 'number' ? naira(a.earn) : '₦' + a.earn}</span>` : ''}`;
+const actRow = (a, i, why) => `<button class="act${a.hot && !why ? ' hot' : ''}${why ? ' off' : ''}" type="button" data-a="${i}"${why ? ' aria-disabled="true"' : ''}><span class="ai">${iconOf(a)}</span><span class="at"><b>${esc(a.l)}</b><small>${esc(why || a.tag || '')}</small></span><span class="tm">${metaOf(a)}</span></button>`;
+let moreOpen = false, placeKey = '', placeDown = false, placeLate = false;
 function renderPlace() {
   const el = $('#place');
   const loc = S.loc; const acts = loc && loc !== 'campus' ? sim.ACTS[loc]() : [];
   document.body.classList.toggle('placeon', !!acts.length);
-  if (!acts.length) { el.hidden = true; return; }
-  el.hidden = false; el._acts = acts;
-  const title = placeName(), desc = sceneId.startsWith('room:') ? 'Bunk beds, reading desk, wardrobe and your roommates.' : sceneId.startsWith('lobby:') ? "Common room. Only residents go past the porter's lodge." : zoneNow ? (zoneNow.id === 'sports' ? 'Football pitch, running track, floodlights and stands.' : zoneNow.id === 'court' ? 'Full court with floodlights. Pick-up games every evening.' : 'Food, provisions, the barber, and things you should not buy.') : curBld?.sub || '';
-  el.innerHTML = `<div class="ph"><div><h2>${esc(title)}</h2><p>${esc(desc)}</p></div>${inter ? '<button class="x" type="button" id="bLeave" title="Leave">✕</button>' : ''}</div>
-  <div class="acts">${acts.map((a, i) => { const why = sim.reqOf(a); return `<button class="act${a.hot && !why ? ' hot' : ''}" type="button" data-a="${i}"${why ? ' disabled' : ''}><b>${esc(a.l)}</b><small${why ? ' class="why"' : ''}>${esc(why || a.tag || '')}</small><span class="tm">${a.h ? `<span>${a.h < 1 ? Math.round(a.h * 60) + 'm' : a.h + 'h'}</span>` : ''}${a.cost ? `<span class="c">−${naira(a.cost)}</span>` : ''}${a.earn ? `<span class="gg">+${typeof a.earn === 'number' ? naira(a.earn) : '₦' + a.earn}</span>` : ''}</span></button>`; }).join('')}</div>`;
+  if (!acts.length) { el.hidden = true; el._html = ''; return; }
+  el._acts = acts;
+  const key = sceneId + '|' + loc; if (key !== placeKey) { placeKey = key; moreOpen = false; }
+  const title = placeName(), desc = sceneId.startsWith('room:') ? 'Bunks, desk, wardrobe and your own bathroom.' : sceneId.startsWith('lobby:') ? "Common room. Only residents go past the porter's lodge." : zoneNow ? (zoneNow.id === 'sports' ? 'Pitch, running track, floodlights and stands.' : zoneNow.id === 'court' ? 'Full court with floodlights. Games every evening.' : 'Food, provisions, the barber, the POS stand and more.') : curBld?.sub || '';
+  const on = [], off = []; acts.forEach((a, i) => { const why = sim.reqOf(a); (why ? off : on).push([a, i, why]); });
+  let body = '';
+  const hot = on.filter(([a]) => a.hot);
+  if (hot.length) body += '<h3 class="grp">Suggested now</h3>' + hot.map(([a, i]) => actRow(a, i)).join('');
+  const groups = new Map(); for (const x of on) { if (x[0].hot) continue; const g = x[0].g || 'Things to do'; if (!groups.has(g)) groups.set(g, []); groups.get(g).push(x); }
+  for (const [g, xs] of groups) body += `<h3 class="grp">${esc(g)}</h3>` + xs.map(([a, i]) => actRow(a, i)).join('');
+  if (!on.length) body += '<p class="none">Nothing you can do here right now.</p>';
+  if (off.length) body += `<button class="more" type="button" id="bMore" aria-expanded="${moreOpen}">${moreOpen ? 'Hide' : 'Show'} what is not available now (${off.length})</button>` + (moreOpen ? off.map(([a, i, why]) => actRow(a, i, why)).join('') : '');
+  const html = `<div class="ph"><span class="pi">${PICON[loc] || '📍'}</span><div><h2>${esc(title)}</h2><p>${esc(desc)}</p></div>${inter ? '<button class="x" type="button" id="bLeave" title="Leave" aria-label="Leave">✕</button>' : ''}</div><div class="acts">${body}</div>`;
+  el.hidden = false; if (el._html === html) return;
+  if (placeDown) { placeLate = true; return; } // finish the tap first, redraw right after
+  const sc = el.querySelector('.acts')?.scrollTop || 0; el.innerHTML = html; el._html = html; const ac = el.querySelector('.acts'); if (ac) ac.scrollTop = sc;
 }
-$('#place').addEventListener('click', e => { const b = e.target.closest('[data-a]'); if (b) runAction($('#place')._acts[+b.dataset.a]); if (e.target.closest('#bLeave')) exitInterior(); });
+$('#place').addEventListener('pointerdown', () => { placeDown = true; });
+addEventListener('pointerup', () => { if (!placeDown) return; placeDown = false; if (placeLate) { placeLate = false; setTimeout(() => { if (S && sim) renderPlace(); }, 0); } });
+addEventListener('pointercancel', () => { placeDown = false; });
+$('#place').addEventListener('click', e => { if (e.target.closest('#bMore')) { moreOpen = !moreOpen; renderPlace(); return; } const b = e.target.closest('[data-a]'); if (b) runAction($('#place')._acts[+b.dataset.a]); if (e.target.closest('#bLeave')) exitInterior(); });
 let promptFor = null;
 function renderPrompt() {
   const el = $('#prompt'); let h = '';
@@ -288,6 +350,74 @@ $('#hint').addEventListener('click', () => {
   else if (t.hall) d = campus.doors.find(x => x.hall === acct.hall);
   else d = campus.doors.find(x => x.id === t.id);
   if (d) { path = route([playerPos.x, playerPos.z], [d.x, d.z]); toast(`Walking to ${d.n}`); }
+});
+
+/* ================= tap an object: chips over things you can use, and their menu ================= */
+const SPOTNAME = { bed: 'Your bed', desk: 'Reading desk', desk2: 'Reading desk', wardrobe: 'Wardrobe', mates: 'Roommates', bath: 'Bath corner', wc: 'Toilet', basin: 'Wash basin',
+  tv: 'TV', sell: 'Common room', rooms: 'Stairs to the rooms', front: 'Front row', seat: 'Lecture seats', exam: 'Exam seats', ada: 'Class rep', study: 'Study table', group: 'Group table',
+  copy: 'Photocopier', fyp: 'Project corner', tutor: 'Tutoring table', counter: 'Food counter', table: 'Dining table', friends: "Friends' table", service: 'Pews', pray: 'Prayer pews',
+  choir: 'Choir stand', chaplain: 'Chaplain', code: 'Computer', gig: 'Computer', siwes: 'SIWES desk', movies: 'Computer', bursary: 'Bursary', records: 'Records office', dean: "Dean's desk",
+  nurse: 'Nurse', rest: 'Sick bay bed', night: 'Sick bay bed', pitch: 'Football pitch', track: 'Running track', stands: 'Stands', court: 'Basketball court', hoop: 'Hoop', bench: 'Bench' };
+let objCache = [], objT = 0, objKey = '';
+function objectsHere() {
+  const now = performance.now(), k = sceneId + '|' + (S?.loc || '');
+  if (k === objKey && now - objT < 250) return objCache; objKey = k; objT = now; objCache = [];
+  if (!S || !sim || !S.loc || S.loc === 'campus') return objCache;
+  const acts = sim.ACTS[S.loc]?.() || [], by = new Map();
+  acts.forEach((a, i) => { if (!a.spot) return; const k = a.spot === 'bed' ? myBedSpot() : a.spot; if (!by.has(k)) by.set(k, []); by.get(k).push(i); });
+  const out = [];
+  for (const [k, idx] of by) {
+    const h = inter ? inter.hot.find(x => x.id === k) || inter.hot.find(x => x.id.startsWith(k)) : sceneId === 'campus' ? ZSPOTS[k] : null;
+    if (h) out.push({ key: k, h, idx, acts, name: SPOTNAME[k] || SPOTNAME[k.replace(/\d$/, '')] || k, icon: iconOf(acts[idx[0]]) });
+  }
+  return (objCache = out);
+}
+const chipEls = new Map(), pv = new THREE.Vector3();
+let uiRects = [], uiRectT = 0;
+// screen areas covered by the HUD and panels: bubbles never sit on top of them (matters most on phones)
+function coveredRects() {
+  const now = performance.now(); if (now - uiRectT < 300) return uiRects; uiRectT = now;
+  uiRects = ['#place', '#hudL', '#hudR', '#hudC', '#chat', '#joy', '#prompt'].map(q => $(q)).filter(e => e && !e.hidden).map(e => e.getBoundingClientRect()).filter(r => r.width && r.height);
+  return uiRects;
+}
+function renderChips() {
+  const layer = $('#chips');
+  const show = playing && !busy && S && $('#modal').hidden && $('#omenu').hidden && !pad.isOpen() && $('#screen').hidden;
+  const want = new Map();
+  if (show) {
+    const cand = [];
+    for (const o of objectsHere()) {
+      const at = o.h.chipAt || o.h, d = Math.hypot(at.x - playerPos.x, at.z - playerPos.z); if (d > (inter ? 10 : 42)) continue;
+      pv.set(at.x, (o.h.y || 0) + (inter ? 1.55 : 2.4), at.z).project(camera);
+      if (pv.z > 1 || Math.abs(pv.x) > 0.94 || pv.y < -0.85 || pv.y > 0.9) continue;
+      const x = (pv.x + 1) / 2 * innerWidth, y = (1 - pv.y) / 2 * innerHeight;
+      if (coveredRects().some(r => x > r.left - 60 && x < r.right + 60 && y > r.top - 4 && y < r.bottom + 40)) continue;
+      cand.push({ o, d, x, y });
+    }
+    cand.sort((a, b) => a.d - b.d);
+    const placed = []; for (const c of cand) { if (placed.some(p => Math.abs(p.x - c.x) < 120 && Math.abs(p.y - c.y) < 38)) continue; placed.push(c); if (placed.length >= 8) break; }
+    for (const c of placed) want.set(c.o.key, c);
+  }
+  for (const [k, el] of chipEls) if (!want.has(k)) { el.remove(); chipEls.delete(k); }
+  for (const [k, c] of want) {
+    let el = chipEls.get(k);
+    if (!el) { el = document.createElement('button'); el.type = 'button'; el.className = 'chip3'; el.dataset.o = k; el.innerHTML = `<span>${c.o.icon}</span>${esc(c.o.name)}`; layer.appendChild(el); chipEls.set(k, el); }
+    el.style.left = Math.round(c.x) + 'px'; el.style.top = Math.round(c.y) + 'px';
+  }
+}
+$('#chips').addEventListener('pointerdown', e => { const b = e.target.closest('[data-o]'); if (!b) return; e.preventDefault(); e.stopPropagation(); const r = b.getBoundingClientRect(); objectMenu(b.dataset.o, r.left + r.width / 2, r.bottom); });
+function objectMenu(key, x, y) {
+  const o = objectsHere().find(q => q.key === key); if (!o) return;
+  const m = $('#omenu'); m._acts = o.acts;
+  const rows = o.idx.map(i => { const a = o.acts[i], why = sim.reqOf(a); return actRow(a, i, why); }).join('');
+  m.innerHTML = `<div class="om" role="dialog" aria-label="${esc(o.name)}"><div class="oh"><span>${o.icon}</span><b>${esc(o.name)}</b><button class="x" type="button" data-close aria-label="Close">✕</button></div><div class="ol">${rows}</div></div>`;
+  m.hidden = false; const om = m.querySelector('.om'), w = om.offsetWidth, hh = om.offsetHeight;
+  om.style.left = Math.max(12, Math.min(innerWidth - w - 12, x - w / 2)) + 'px'; om.style.top = Math.max(12, Math.min(innerHeight - hh - 12, y + 8)) + 'px';
+}
+$('#omenu').addEventListener('click', e => {
+  const m = $('#omenu');
+  if (e.target === m || e.target.closest('[data-close]')) { m.hidden = true; return; }
+  const b = e.target.closest('[data-a]'); if (!b) return; m.hidden = true; runAction(m._acts[+b.dataset.a]);
 });
 
 /* ================= sim hooks ================= */
@@ -328,7 +458,9 @@ function authScreen(tab = 'login') {
   <form id="af">${on && tab === 'login' ? `<div class="grid2"><div class="f"><label for="aU">Username</label><input id="aU" autocomplete="username" required></div><div class="f"><label for="aP">Password</label><input id="aP" type="password" autocomplete="current-password" required></div></div>
   <div class="row"><button class="btn" type="submit">Log in</button></div>` : signupFields(on)}
   <p class="err" id="aErr"></p></form>
-  <p class="fine">Fan-made game. Not an official Dominion University product. Be kind: reports and blocks are reviewed.</p></div>`);
+  <p class="fine">Fan-made game. Not an official Dominion University product. Be kind: reports and blocks are reviewed.</p>
+  ${on ? `<p class="fine">🔒 Only log in at <b>du-life.vercel.app</b>. DU Life never asks for your password anywhere else, and game money can never be bought or sold for real money.</p>` : ''}
+  ${window.DU_ENV?.inApp ? '<p class="fine" style="color:#b3261e">You opened DU Life inside another app. If it is slow or stuck, tap ⋯ and choose “Open in browser”.</p>' : ''}</div>`);
   $('#screen').querySelectorAll('[data-tab]').forEach(b => b.onclick = () => authScreen(b.dataset.tab));
   const f = $('#af');
   if (on && tab === 'login') f.onsubmit = async e => { e.preventDefault(); const b = f.querySelector('[type=submit]'); if (b.disabled) return; b.disabled = true; $('#aErr').textContent = ''; try { const r = await net.api('login', { username: $('#aU').value.trim(), password: $('#aP').value }); net.setToken(r.token); try { localStorage.setItem('dulife_known', '1'); } catch { } acct = r.user; afterLogin(r.state); } catch (er) { $('#aErr').textContent = er.message; b.disabled = false; } };
@@ -419,7 +551,7 @@ function transcript() {
   modal({ k: 'Records office', t: 'Your transcript', h: rows ? `<div style="overflow-x:auto"><table class="res"><thead><tr><th>Semester</th><th class="n">GPA</th><th>Grades</th></tr></thead><tbody>${rows}</tbody></table></div><p><b>CGPA ${sim.cg()}</b> · ${cls(sim.cgNum())}</p>` : '<p>No results yet. Your first exams are in week 4.</p>' });
 }
 function copy(t) { const ok = () => toast('Copied. Paste it anywhere.', 'good'); try { navigator.clipboard.writeText(t).then(ok, () => modal({ t: 'Copy this', h: `<textarea readonly>${esc(t)}</textarea>` })); } catch { modal({ t: 'Copy this', h: `<textarea readonly>${esc(t)}</textarea>` }); } }
-const HOW = '<ul style="margin:0 0 14px;padding-left:20px;display:grid;gap:5px"><li>Move with WASD or the arrow keys (hold Shift to run), or tap the ground. On a tablet, use the joystick.</li><li>Drag to turn the camera, scroll or pinch to zoom. Walk up to a door and press E or tap Enter.</li><li>Inside, pick an action from the panel. Your character walks to the bed, desk or seat and does it.</li><li>Keep Energy, Food, Vibes and Spirit up. Wear corporate to lectures and exams.</li><li>Attendance under 75% bars you from exams. The test is Friday of week 2; exams are week 4 at 9am.</li><li>Curfew is 10pm and chapel is Wednesday 10am and Sunday 8am. Phones are banned, but your DU Pad is allowed.</li><li>Open your Pad (P, or the yellow Pad button) for Messages, People, the Campus Bank, Buzz, your Portal results and Settings.</li><li>Your allowance lands every Monday. Save some in the Campus Bank: savings earn 1.5% a week.</li><li>Tap other students to see their profile, add friends, message them, or (18+) ask them out.</li></ul>';
+const HOW = '<ul style="margin:0 0 14px;padding-left:20px;display:grid;gap:5px"><li>Move with WASD or the arrow keys (hold Shift to run), or tap the ground. On a tablet, use the joystick.</li><li>Drag to turn the camera, scroll or pinch to zoom. Walk up to a door and press E or tap Enter.</li><li>Inside, pick an action from the panel, or tap the white bubbles over things (your bed, the toilet, the stands) to see what you can do with them.</li><li>Keep clean: take your bath, use the toilet and wash your clothes in your room’s bathroom. If you smell, people keep their distance.</li><li>Keep Energy, Food, Vibes and Spirit up. Wear corporate to lectures and exams.</li><li>Attendance under 75% bars you from exams. The test is Friday of week 2; exams are week 4 at 9am.</li><li>Curfew is 10pm and chapel is Wednesday 10am and Sunday 8am. Phones are banned, but your DU Pad is allowed.</li><li>Open your Pad (P, or the yellow Pad button) for Messages, People, your DU Wallet, Buzz, Hustle, your Portal results and Settings.</li><li>Your allowance lands every Monday. Your DU Wallet gets a weekly credit you can send to friends or cash out. Open Hustle on your Pad for every way to make more money.</li><li>You can only enter your own hall. Men and women live in separate halls.</li><li>Tap other students to see their profile, add friends, message them, or (18+) ask them out.</li></ul>';
 function menu() {
   modal({ k: 'Menu', t: 'Paused', ch: [{ l: 'Resume' }, { l: 'Open my Pad', f: () => pad.open() }, { l: 'How to play', f: () => modal({ k: 'Guide', t: 'How to play', h: HOW }) }, { l: 'Settings', f: () => pad.open('set') }, { l: offline ? 'Start a new life' : 'Log out', cls: 'red', f: logout }] });
 }
@@ -437,7 +569,10 @@ function bigMap() {
       for (const z of ZONES) { const [x, y] = P(z.x, z.z); const w = g.measureText(z.n).width + 12; g.fillStyle = 'rgba(255,194,46,.95)'; g.fillRect(x - w / 2, y - 10, w, 20); g.fillStyle = '#1d1a16'; g.fillText(z.n, x, y + 5); }
       if (sceneId === 'campus') { const [x, y] = P(playerPos.x, playerPos.z); g.fillStyle = '#ffc22e'; g.beginPath(); g.arc(x, y, 8, 0, 7); g.fill(); g.strokeStyle = '#1d1a16'; g.lineWidth = 3; g.stroke(); }
       $('#mcard').querySelectorAll('[data-w]').forEach(b => b.onclick = () => { const d = places[+b.dataset.w]; mq.shift(); $('#modal').hidden = true; showM(); if (sceneId !== 'campus') { toast('Leave this building first.'); return; } path = route([playerPos.x, playerPos.z], [d.x, d.z]); });
-      $('#mcard').querySelectorAll('[data-k]').forEach(b => b.onclick = async () => { const d = places[+b.dataset.k]; mq.shift(); $('#modal').hidden = true; showM(); if (S.money < 200) { toast('Not enough money for a keke.'); return; } S.money -= 200; sim.passTime(0.15); if (sceneId !== 'campus') await goScene('campus', { door: d }); else { await fade(true); playerPos.set(d.x, 0, d.z); playerRy = d.ry ?? 0; cam.yaw = cam.tYaw = playerRy + Math.PI; await fade(false); } toast(`Keke dropped you at ${d.n}. −₦200`); refresh(); save(); });
+      $('#mcard').querySelectorAll('[data-k]').forEach(b => b.onclick = async () => { const d = places[+b.dataset.k]; mq.shift(); $('#modal').hidden = true; showM(); if (S.money < 200) { toast('Not enough money for a keke.'); return; } S.money -= 200; sim.passTime(0.15); if (sceneId !== 'campus') await goScene('campus', { door: d }); else { await fade(true); playerPos.set(d.x, 0, d.z); const zz = d.zone && ZONES.find(z => z.id === d.id);
+      // face the middle of the things you can use there (pitch, track, stands...) so their bubbles are all in view
+      let fx = zz?.x, fz = zz?.z; if (zz) { const pts = Object.values(ZSPOTS).map(q => q.chipAt || q).filter(q => Math.abs(q.x - zz.x) < zz.w / 2 + 8 && Math.abs(q.z - zz.z) < zz.d / 2 + 8); if (pts.length) { fx = pts.reduce((a, q) => a + q.x, 0) / pts.length; fz = pts.reduce((a, q) => a + q.z, 0) / pts.length; } }
+      playerRy = zz ? Math.atan2(fx - d.x, fz - d.z) : d.ry ?? 0; cam.yaw = cam.tYaw = playerRy + Math.PI; if (zz) { cam.pitch = cam.tPitch = 0.26; cam.dist = cam.tDist = 15; } await fade(false); } toast(`Keke dropped you at ${d.n}. −₦200`); refresh(); save(); });
     } });
 }
 $('#bMap').onclick = () => playing && bigMap(); $('#mini').onclick = () => playing && bigMap(); $('#bMenu').onclick = () => playing && menu();
@@ -484,7 +619,12 @@ const pad = createPad({
   pals: () => PALS.map(p => ({ n: p.n, r: p.r, f: Math.round(S.pals[p.id]) })),
   changed: force => { refresh(); save(force); }, quality: () => quality,
   toggleQuality: () => { quality = quality === 'high' ? 'fast' : 'high'; try { localStorage.setItem(QKEY, quality); } catch { } applyQuality(); },
-  how: () => modal({ k: 'Guide', t: 'How to play', h: HOW }), logout: () => logout()
+  how: () => modal({ k: 'Guide', t: 'How to play', h: HOW }), logout: () => logout(), walletStipend: () => WALLET_STIPEND,
+  goTo: id => {
+    const d = id === 'hall' ? campus.doors.find(x => x.hall === acct.hall) : campus.doors.find(x => x.id === id);
+    if (!d) return; if (sceneId !== 'campus') { toast(`Leave this building first, then tap Go again. Or take a keke from the Map.`); return; }
+    path = route([playerPos.x, playerPos.z], [d.x, d.z]); toast(`Walking to ${d.n}`);
+  }
 });
 function logout() {
   if (offline) return modal({ t: 'Start over?', x: 'Your current student will be replaced.', ch: [{ l: 'Start over', cls: 'red', f: () => { try { localStorage.removeItem(LKEY); } catch { } location.reload(); } }, { l: 'Cancel' }] });
@@ -492,7 +632,7 @@ function logout() {
 }
 async function claimMoney() {
   if (offline || !sim) return;
-  try { const r = await net.api('transfers/claim', {}); for (const t of r.tx) { S.money += t.amount; sim.txLog(`From ${t.from}${t.note ? ': ' + t.note : ''}`, t.amount); toast(`${t.from} sent you ${naira(t.amount)}${t.note ? ' · ' + t.note : ''}`, 'good'); } if (r.tx.length) { refresh(); save(true); } } catch { }
+  try { const r = await net.api('transfers/claim', {}); for (const t of r.tx) { sim.txLog(`From ${t.from}${t.note ? ': ' + t.note : ''}`, t.amount); toast(`${t.from} sent you ${naira(t.amount)}${t.note ? ' · ' + t.note : ''} — it's in your DU Wallet`, 'good'); } if (r.balance != null) pad.setWallet(r.balance); if (r.tx.length) { refresh(); save(true); } } catch { }
 }
 $('#bPad').onclick = () => { if (!playing) return; if (pad.isOpen()) pad.close(); else pad.open(); };
 function chatLine(name, text, sys) { const l = $('#chatlog'); const d = document.createElement('div'); d.className = sys ? 'sys' : ''; d.innerHTML = sys ? esc(text) : `<b>${esc(name)}:</b> ${esc(text)}`; l.appendChild(d); while (l.children.length > 60) l.firstChild.remove(); l.scrollTop = 1e6; }
@@ -544,7 +684,7 @@ addEventListener('keydown', e => {
   if (!playing) return;
   if (e.code === 'KeyE') interact();
   if (e.code === 'KeyM') bigMap();
-  if (e.code === 'Escape') { if (!$('#modal').hidden) return; if (pad.isOpen()) pad.close(); else menu(); }
+  if (e.code === 'Escape') { if (!$('#modal').hidden) return; if (!$('#omenu').hidden) { $('#omenu').hidden = true; return; } if (pad.isOpen()) pad.close(); else menu(); }
   if (e.code === 'KeyP' || e.code === 'Tab') { e.preventDefault(); if (pad.isOpen()) pad.close(); else pad.open(); }
   if (e.code === 'Enter' && !$('#chat').hidden) { e.preventDefault(); $('#chatin').focus(); }
 });
@@ -647,7 +787,7 @@ function frame(now) {
       if (!['sleep', 'study', 'sit'].includes(curAnim) || !busy) setAnim(speed > 7 ? 'run' : 'walk');
       if (sceneId === 'campus' && sim.walked(moved)) refresh();
     } else if ((curAnim === 'walk' || curAnim === 'run') && !busy) setAnim('idle');
-    player.root.position.copy(playerPos); player.root.rotation.y = playerRy; player.update(dt, speed);
+    player.root.position.copy(playerPos); player.root.rotation.y = playerRy; player.update(dt, speed || actSpeed);
     // triggers
     promptFor = null;
     if (sceneId === 'campus') {
@@ -663,6 +803,7 @@ function frame(now) {
       for (const w of inter.walls) w.g.visible = (w.n[0] * cx + w.n[1] * cz) / l < 0.3;
     }
     if (now - uiT > 150) { uiT = now; renderPrompt(); }
+    renderChips();
     // camera
     cam.yaw += (cam.tYaw - cam.yaw) * Math.min(1, dt * 8); cam.pitch += (cam.tPitch - cam.pitch) * Math.min(1, dt * 8); cam.dist += (cam.tDist - cam.dist) * Math.min(1, dt * 6);
     if (manual && !ptrs.size && sceneId === 'campus') { let d = (playerRy + Math.PI) - cam.tYaw; while (d > Math.PI) d -= Math.PI * 2; while (d < -Math.PI) d += Math.PI * 2; if (iy > 0.3) cam.tYaw += d * dt * 1.2; }
@@ -728,6 +869,6 @@ async function boot() {
   authScreen(net.token || (() => { try { return localStorage.getItem('dulife_known'); } catch { return null; } })() ? 'login' : 'signup');
 }
 try { if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) navigator.serviceWorker.register('sw.js').catch(() => { }); } catch { }
-if (/debug/.test(location.search)) { window.__go = (id, h) => { if (h != null) S.hour = h; return goScene(id); }; window.__game = () => ({ S, sim, acct, offline, sceneId, playing }); }
+if (/debug/.test(location.search)) { window.__go = (id, h) => { if (h != null) S.hour = h; return goScene(id); }; window.__game = () => ({ S, sim, acct, offline, sceneId, playing, busy }); window.__objs = () => objectsHere().map(o => { const at = o.h.chipAt || o.h; pv.set(at.x, (o.h.y || 0) + (inter ? 1.55 : 2.4), at.z).project(camera); return { key: o.key, d: Math.hypot(at.x - playerPos.x, at.z - playerPos.z).toFixed(1), sx: Math.round((pv.x + 1) / 2 * innerWidth), sy: Math.round((1 - pv.y) / 2 * innerHeight), z: pv.z.toFixed(3) }; }); }
 window.__dbg = () => ({ cam: camera.position.toArray().map(v => +v.toFixed(2)), p: playerPos.toArray(), scene: sceneId, inter: !!inter, kids: inter ? inter.group.children.length : 0, dist: cam.dist, yaw: cam.yaw, pitch: cam.pitch, outdoor: outdoor.visible });
 boot();

@@ -54,7 +54,7 @@ async function main() {
     const { default: pg } = await import('pg'); const c = new pg.Client({ connectionString: process.env.TEST_DATABASE_URL }); await c.connect();
     await c.query('drop table if exists users, rels, msgs, reports, blocks, tx, posts, likes cascade'); await c.end();
   }
-  const env = { ...process.env, PORT: String(PORT), ADMIN_KEY: ADMIN, SESSION_SECRET: 'test-secret', CORS_ORIGINS: 'https://du-life.vercel.app,https://du-life-*-excels-projects-7763f24d.vercel.app', DATA_FILE: DATA };
+  const env = { ...process.env, PORT: String(PORT), ADMIN_KEY: ADMIN, SESSION_SECRET: 'test-secret', CORS_ORIGINS: 'https://du-life.vercel.app,https://du-life-*-excels-projects-7763f24d.vercel.app', DATA_FILE: DATA, TRANSFER_MIN_AGE_HOURS: '0' };
   delete env.DATABASE_URL; if (process.env.TEST_DATABASE_URL) env.DATABASE_URL = process.env.TEST_DATABASE_URL;
   const srv = spawn(process.execPath, [path.join(ROOT, 'server', 'server.js')], { env, stdio: ['ignore', 'pipe', 'pipe'] });
   let srvLog = ''; srv.stdout.on('data', d => srvLog += d); srv.stderr.on('data', d => srvLog += d);
@@ -159,6 +159,10 @@ async function main() {
   const e = pp?.l.find(e => e[0] === A.id); ok(e && Math.abs(e[1]) <= 500 && Math.abs(e[2]) <= 500 && e[4] === 'idle', 'N positions are clamped and animation names checked', JSON.stringify(e));
   const wm1 = await sock(M1.token); wm1.send({ t: 'join', scene: `room:VH:A1` }); ok(!!(await wm1.wait(m => m.t === 'notice' && /not your room/.test(m.text))), 'N cannot join someone else\'s room');
   wm1.send({ t: 'join', scene: 'room:FH:C7' }); ok(!!(await wm1.wait(m => m.t === 'scene' && m.scene === 'room:FH:C7')), 'P join your own room');
+  wm1.send({ t: 'join', scene: 'lobby:RH' }); ok(!!(await wm1.wait(m => m.t === 'notice' && /own hall/.test(m.text))), 'N cannot enter the boys\' hall (M1 is in Faith Hall)');
+  wm1.send({ t: 'join', scene: 'lobby:VH' }); ok(!!(await wm1.wait(m => m.t === 'notice' && /own hall/.test(m.text))), 'N cannot enter another girls\' hall');
+  wm1.send({ t: 'join', scene: 'lobby:FH' }); ok(!!(await wm1.wait(m => m.t === 'scene' && m.scene === 'lobby:FH')), 'P can enter your own hall');
+  wm1.got.length = 0; wm1.send({ t: 'join', scene: 'room:FH:C7' }); await wm1.wait(m => m.t === 'scene');
   const wm2 = await sock(M2.token); wm2.send({ t: 'join', scene: 'room:FH:C7' }); ok(!!(await wm1.wait(m => m.t === 'p+' && m.p.id === M2.id)), 'P roommates see each other in the room');
   r = await req('api/online', { token: K.token }); const onl = r.j.online || [];
   ok(onl.some(p => p.id === A.id) && onl.every(p => !/[A-D]\d/.test(p.where)), 'P online list (no room numbers)', JSON.stringify(onl.map(p => p.where)));
@@ -190,6 +194,39 @@ async function main() {
   for (const [n, body] of [['₦50 (too small)', { to: B.id, amount: 50 }], ['₦600,000 (too big)', { to: B.id, amount: 600000 }], ['amount "abc"', { to: B.id, amount: 'abc' }], ['negative amount', { to: B.id, amount: -5000 }], ['to yourself', { to: A.id, amount: 1000 }], ['to a non-friend', { to: C.id, amount: 1000 }], ['to id "abc"', { to: 'abc', amount: 1000 }]]) {
     r = await req('api/transfer', { token: A.token, body }); ok(r.s === 400, 'N transfer ' + n, `${r.s} ${r.j.error || ''}`);
   }
+
+  // ---------- DU Wallet (server-authoritative: money cannot be minted) ----------
+  const W1 = await user({ name: 'Wallet One' }), W2 = await user({ name: 'Wallet Two', gender: 'M', hall: 'GH' });
+  await req('api/friend', { token: W1.token, body: { to: W2.id } }); await req('api/friend', { token: W2.token, body: { to: W1.id } });
+  r = await req('api/wallet', { token: W1.token }); ok(r.j.balance === 5000, 'P new player wallet starts at ₦5,000', JSON.stringify(r.j));
+  // THE KEY TEST: a cheat claims to be rich and tries to send more than the server granted them.
+  r = await req('api/transfer', { token: W1.token, body: { to: W2.id, amount: 400000 } }); ok(r.s === 400 && /only has/.test(r.j.error), 'N money cannot be minted: cannot send more than the server wallet holds', `${r.s} ${r.j.error}`);
+  r = await req('api/transfer', { token: W1.token, body: { to: W2.id, amount: 3000 } }); ok(r.s === 200 && r.j.balance === 2000, 'P send within wallet; balance drops to ₦2,000', JSON.stringify(r.j));
+  r = await req('api/transfer', { token: W1.token, body: { to: W2.id, amount: 2001 } }); ok(r.s === 400, 'N cannot overdraw the wallet by even ₦1');
+  r = await req('api/transfers/claim', { token: W2.token, body: {} }); ok(r.j.balance === 8000 && r.j.tx[0].amount === 3000, 'P received money lands in the wallet (₦5,000 + ₦3,000)', JSON.stringify(r.j));
+  // cash out moves wallet -> spending, and cannot overdraw
+  r = await req('api/wallet/cashout', { token: W2.token, body: { amount: 8001 } }); ok(r.s === 400, 'N cannot cash out more than the wallet holds');
+  r = await req('api/wallet/cashout', { token: W2.token, body: { amount: 8000 } }); ok(r.s === 200 && r.j.amount === 8000 && r.j.balance === 0, 'P cash out the whole wallet; balance is ₦0', JSON.stringify(r.j));
+  r = await req('api/transfer', { token: W2.token, body: { to: W1.id, amount: 100 } }); ok(r.s === 400, 'N an empty wallet cannot send anything');
+  // the life-sim save is private: cheating your own pocket money never affects the wallet or other players
+  await req('api/state', { token: W2.token, method: 'PUT', body: { state: { money: 9e9 } } });
+  r = await req('api/wallet', { token: W2.token }); ok(r.j.balance === 0, 'P faking pocket money in the save does not change the wallet');
+
+  // ---------- Lagos Life's money problems: sign-up farms funnelling money, and strangers' phone numbers ----------
+  // 21 throwaway accounts each send their starting ₦5,000 to one main account: the daily receive cap stops it at ₦100,000.
+  const MAIN = await user({ name: 'Farm Boss' }); let sent = 0, refused = null;
+  for (let i = 0; i < 21; i++) {
+    const f = await user({ name: 'Farm ' + i });
+    await req('api/friend', { token: f.token, body: { to: MAIN.id } }); await req('api/friend', { token: MAIN.token, body: { to: f.id } });
+    const x = await req('api/transfer', { token: f.token, body: { to: MAIN.id, amount: 5000 } });
+    if (x.s === 200) sent += 5000; else { refused = x; break; }
+  }
+  ok(sent === 100000 && refused?.s === 400 && /daily limit/.test(refused.j.error), 'N a sign-up farm cannot funnel more than ₦100,000 a day into one account', `${sent} ${JSON.stringify(refused?.j)}`);
+  wb.got.length = 0; wa.send({ t: 'chat', text: 'call me on 08031234567 or +234 803 123 4567' });
+  const pc = await wb.wait(m => m.t === 'chat' && /call me/.test(m.text));
+  ok(pc && !/\d{7}/.test(pc.text) && /number hidden/.test(pc.text), 'N phone numbers are hidden in public chat', pc?.text);
+  r = await req('api/posts', { token: MAIN.token, body: { text: 'Buying expo, whatsapp 09012345678' } });
+  r = await req('api/posts', { token: C.token }); ok(!JSON.stringify(r.j).includes('09012345678'), 'N phone numbers are hidden in Buzz posts');
 
   // ---------- Buzz ----------
   r = await req('api/posts', { token: A.token, body: { text: 'First post on DU Buzz!' } }); ok(r.s === 200, 'P post on Buzz');
@@ -250,6 +287,18 @@ async function main() {
   r = await fetch(BASE + 'admin.html'); ok(r.status === 200, 'P admin page is served');
 
   r = await req('api/health'); ok(r.s === 200 && exited === null, 'P server is still running at the end');
+  {
+    const P2 = PORT + 1, env2 = { ...env, PORT: String(P2), DATA_FILE: DATA + '.2' }; delete env2.TRANSFER_MIN_AGE_HOURS; delete env2.DATABASE_URL;
+    const s2 = spawn(process.execPath, [path.join(ROOT, 'server', 'server.js')], { env: env2, stdio: 'ignore' });
+    for (let i = 0; i < 60; i++) { try { if ((await fetch(`http://localhost:${P2}/api/health`)).ok) break; } catch { } await sleep(150); }
+    const b2 = `http://localhost:${P2}/`, rq = async (p, o = {}) => { const x = await fetch(b2 + p, { method: o.body ? 'POST' : 'GET', headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': freshIp(), ...(o.token ? { Authorization: 'Bearer ' + o.token } : {}) }, body: o.body ? JSON.stringify(o.body) : undefined }); return { s: x.status, j: await x.json().catch(() => ({})) }; };
+    const mk = async (n, g, h, rm) => (await rq('api/register', { body: { username: n + Date.now().toString(36), password: 'secret12', name: n, gender: g, dob: dob(20), dept: 'CSC', level: 100, hall: h, room: rm } })).j;
+    const u1 = await mk('newbie', 'F', 'VH', 'A1'), u2 = await mk('pal', 'M', 'RH', 'A1');
+    await rq('api/friend', { token: u1.token, body: { to: u2.user.id } }); await rq('api/friend', { token: u2.token, body: { to: u1.user.id } });
+    const t = await rq('api/transfer', { token: u1.token, body: { to: u2.user.id, amount: 1000 } });
+    ok(t.s === 400 && /New accounts can send money after 24 hours/.test(t.j.error), 'N a brand-new account cannot send money in its first 24 hours (default setting)', JSON.stringify(t.j));
+    s2.kill(); try { fs.unlinkSync(DATA + '.2'); } catch { }
+  }
   [wa, wb, wm1, wm2, wc].forEach(s => s.close());
   srv.kill(); try { fs.unlinkSync(DATA); } catch { }
   console.log(`\n${pass} passed, ${fail} failed`);
