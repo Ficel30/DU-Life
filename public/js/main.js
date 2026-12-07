@@ -9,8 +9,8 @@ import { createNet } from './net.js';
 import { createPad } from './pad.js';
 import { match, setServerTime } from './matches.js';
 
-// Initialize Vercel Web Analytics
-inject();
+// Vercel Web Analytics only exists on the Vercel site; elsewhere (Render, localhost) its script would 404.
+if (/\.vercel\.app$/.test(location.hostname)) inject();
 
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
