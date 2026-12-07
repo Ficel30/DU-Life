@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { inject } from '@vercel/analytics';
 import { HALLS, DEPTS, FACULTIES, SKINS, HAIR_M, HAIR_F, TOPS, LEVELS, ROOMS, ROOM_BLOCKS, ROOM_CAP, ageFrom } from './config.js';
 import { buildCampus, BUILDINGS, ZONES, BOUNDS, NODES, EDGES, drawMinimap } from './world.js';
 import { buildInterior } from './interiors.js';
@@ -6,6 +7,9 @@ import { createAvatar } from './avatar.js';
 import { createSim, freshState, STARTS, PALS, naira, DAYS, SEMS, clock, cls, clamp } from './sim.js';
 import { createNet } from './net.js';
 import { createPad } from './pad.js';
+
+// Initialize Vercel Web Analytics
+inject();
 
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));

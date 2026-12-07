@@ -39,8 +39,8 @@ const unphone = t => t.replace(PHONE, '[number hidden]');
 const STATE_MAX = 60000; // a game save is a few KB; this is a generous ceiling against database-stuffing.
 // Security headers. script 'unsafe-inline' is needed for the inline import map; escaping is the real XSS defence and
 // connect-src limits where any injected code could talk to. The static frontend (Vercel) sets the same policy in vercel.json.
-const CONNECT = ["'self'", 'https://du-life.onrender.com', 'wss://du-life.onrender.com'];
-const CSP = [`default-src 'self'`, `base-uri 'none'`, `frame-ancestors 'none'`, `object-src 'none'`, `form-action 'none'`, `img-src 'self' data: blob:`, `style-src 'self' 'unsafe-inline' https://fonts.googleapis.com`, `font-src 'self' https://fonts.gstatic.com`, `script-src 'self' 'unsafe-inline'`, `connect-src ${CONNECT.join(' ')}`].join('; ');
+const CONNECT = ["'self'", 'https://du-life.onrender.com', 'wss://du-life.onrender.com', 'https://va.vercel-scripts.com', 'https://vitals.vercel-insights.com'];
+const CSP = [`default-src 'self'`, `base-uri 'none'`, `frame-ancestors 'none'`, `object-src 'none'`, `form-action 'none'`, `img-src 'self' data: blob:`, `style-src 'self' 'unsafe-inline' https://fonts.googleapis.com`, `font-src 'self' https://fonts.gstatic.com`, `script-src 'self' 'unsafe-inline' https://va.vercel-scripts.com`, `connect-src ${CONNECT.join(' ')}`].join('; ');
 
 /* ---------------- storage ---------------- */
 function fileStore(file) {
