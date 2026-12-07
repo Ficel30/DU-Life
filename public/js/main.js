@@ -681,6 +681,7 @@ addEventListener('resize', resize);
 
 /* ================= start ================= */
 async function startGame(state, fresh) {
+  if (!DEPTS[acct.dept]) { acct.dept = Object.keys(DEPTS).find(k => DEPTS[k].f === 'FCAS') || 'CSC'; toast('Your old course is no longer offered in DU Life, so you were moved to ' + DEPTS[acct.dept].n + '.'); }
   S = state; S.outfit = S.outfit || acct.look?.outfit || 'corporate'; acct.look.outfit = S.outfit;
   sim = createSim(acct, S, hooks);
   if (preview) { scene.remove(preview.root); preview.dispose(); preview = null; }

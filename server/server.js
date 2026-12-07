@@ -35,8 +35,12 @@ function fileStore(file) {
     async addMsg(x, y, src, text) { const [a, b] = key(x, y); const m = { id: d.msgs.length + 1, a, b, src, text, ts: Date.now() }; d.msgs.push(m); if (d.msgs.length > 20000) d.msgs.splice(0, 5000); save(); return m; },
     async msgs(x, y) { const [a, b] = key(x, y); return d.msgs.filter(m => m.a === a && m.b === b).slice(-60); },
     async convos(me) { const last = {}; for (const m of d.msgs) if (m.a === me || m.b === me) last[m.a === me ? m.b : m.a] = m; return Promise.all(Object.entries(last).sort((x, y) => y[1].ts - x[1].ts).slice(0, 40).map(async ([id, m]) => { const u = d.users.find(x => x.id === +id); return u && { id: +id, name: u.name, look: typeof u.look === 'string' ? JSON.parse(u.look) : u.look, text: m.text, ts: m.ts, mine: m.src === me }; })).then(l => l.filter(Boolean)); },
-    async addReport(src, target, reason) { d.reports.push({ src, target, reason, ts: Date.now() }); save(); },
-    async reports() { return d.reports.slice(-200); },
+    async addReport(src, target, reason) { d.reports.push({ id: d.reports.length + 1, src, target, reason, ts: Date.now(), resolved: false }); save(); },
+    async reports() { return d.reports.map((r, i) => ({ id: r.id || i + 1, ...r })).slice(-200).reverse(); },
+    async resolveReport(id) { const r = d.reports.find((x, i) => (x.id || i + 1) === id); if (r) { r.resolved = true; save(); } },
+    async listUsers(qs) { const s = String(qs || '').toLowerCase(); return d.users.filter(u => !s || u.uname.includes(s) || String(u.name).toLowerCase().includes(s) || String(u.id) === s).slice(-100).reverse(); },
+    async counts() { return { users: d.users.length, posts: d.posts.length, reports: d.reports.filter(r => !r.resolved).length, banned: d.users.filter(u => u.banned).length }; },
+    async adminPosts() { return d.posts.slice(-60).reverse(); },
     async block(a, b) { if (!d.blocks.some(x => x.a === a && x.b === b)) d.blocks.push({ a, b }); save(); },
     async blocks(id) { return d.blocks.filter(x => x.a === id || x.b === id); },
     async addTx(src, dst, amount, note) { d.tx.push({ id: d.tx.length + 1, src, dst, amount, note, ts: Date.now(), claimed: false }); save(); },
@@ -62,7 +66,8 @@ async function pgStore(url) {
     create table if not exists posts(id serial primary key, uid int, name text, text text, ts bigint);
     create table if not exists likes(pid int, uid int, primary key(pid,uid));
     create index if not exists users_room on users(hall, room);
-    alter table users alter column room type text using room::text;`);
+    alter table users alter column room type text using room::text;
+    alter table reports add column if not exists resolved boolean default false;`);
   const q = (s, p) => pool.query(s, p).then(r => r.rows);
   const key = (a, b) => a < b ? [a, b] : [b, a];
   return {
@@ -79,7 +84,11 @@ async function pgStore(url) {
     async msgs(x, y) { const [a, b] = key(x, y); return (await q('select * from msgs where a=$1 and b=$2 order by id desc limit 60', [a, b])).reverse(); },
     async convos(me) { const r = await q(`select distinct on (other) other, m.text, m.ts, m.src, u.name, u.look from (select case when a=$1 then b else a end other, * from msgs where a=$1 or b=$1) m join users u on u.id=m.other order by other, m.id desc`, [me]); return r.sort((x, y) => y.ts - x.ts).slice(0, 40).map(x => ({ id: x.other, name: x.name, look: typeof x.look === 'string' ? JSON.parse(x.look) : x.look, text: x.text, ts: +x.ts, mine: x.src === me })); },
     async addReport(src, target, reason) { await q('insert into reports(src,target,reason,ts) values($1,$2,$3,$4)', [src, target, reason, Date.now()]); },
-    async reports() { return q('select * from reports order by id desc limit 200'); },
+    async reports() { return q('select * from reports order by resolved, id desc limit 200'); },
+    async resolveReport(id) { await q('update reports set resolved=true where id=$1', [id]); },
+    async listUsers(qs) { const s = String(qs || '').toLowerCase(); return s ? q("select * from users where lower(uname) like $1 or lower(name) like $1 or id::text=$2 order by id desc limit 100", ['%' + s + '%', s]) : q('select * from users order by id desc limit 100'); },
+    async counts() { return (await q(`select (select count(*)::int from users) users, (select count(*)::int from posts) posts, (select count(*)::int from reports where not coalesce(resolved,false)) reports, (select count(*)::int from users where banned) banned`))[0]; },
+    async adminPosts() { return q('select * from posts order by id desc limit 60'); },
     async block(a, b) { await q('insert into blocks(a,b) values($1,$2) on conflict do nothing', [a, b]); },
     async blocks(id) { return q('select * from blocks where a=$1 or b=$1', [id]); },
     async addTx(src, dst, amount, note) { await q('insert into tx(src,dst,amount,note,ts) values($1,$2,$3,$4,$5)', [src, dst, amount, note, Date.now()]); },
@@ -109,7 +118,7 @@ const app = express();
 app.use((req, res, next) => {
   const allow = (process.env.CORS_ORIGINS || '*').split(',').map(s => s.trim());
   const o = req.headers.origin;
-  if (o && (allow.includes('*') || allow.includes(o))) { res.setHeader('Access-Control-Allow-Origin', o); res.setHeader('Vary', 'Origin'); res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization'); res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, OPTIONS'); res.setHeader('Access-Control-Max-Age', '86400'); }
+  if (o && (allow.includes('*') || allow.includes(o))) { res.setHeader('Access-Control-Allow-Origin', o); res.setHeader('Vary', 'Origin'); res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Admin-Key'); res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, OPTIONS'); res.setHeader('Access-Control-Max-Age', '86400'); }
   if (req.method === 'OPTIONS') return res.status(204).end();
   next();
 });
@@ -239,8 +248,30 @@ app.post('/api/posts', auth(async (req, res) => {
 }));
 app.post('/api/posts/:id/like', auth(async (req, res) => { const p = await store.post(+req.params.id); if (!p) return res.status(404).json({ error: 'Post not found.' }); await store.toggleLike(p.id, req.u.id); res.json({ ok: true }); }));
 app.post('/api/posts/:id/delete', auth(async (req, res) => { const p = await store.post(+req.params.id); if (!p || p.uid !== req.u.id) return res.status(403).json({ error: 'You can only delete your own posts.' }); await store.delPost(p.id); res.json({ ok: true }); }));
-app.get('/api/admin/reports', wrap(async (req, res) => { if (!ADMIN_KEY || req.query.key !== ADMIN_KEY) return res.status(403).end(); res.json(await store.reports()); }));
-app.post('/api/admin/ban', wrap(async (req, res) => { if (!ADMIN_KEY || req.body?.key !== ADMIN_KEY) return res.status(403).end(); await store.updateUser(+req.body.id, { banned: true }); clients.get(+req.body.id)?.ws.close(); res.json({ ok: true }); }));
+// ---- admin (moderation page at /admin.html). The key goes in the X-Admin-Key header, never in the URL.
+const admin = f => wrap(async (req, res) => {
+  const ip = req.headers['x-forwarded-for']?.split(',')[0] || req.socket.remoteAddress;
+  const k = String(req.headers['x-admin-key'] || '');
+  const ok = ADMIN_KEY && k.length === ADMIN_KEY.length && crypto.timingSafeEqual(Buffer.from(k), Buffer.from(ADMIN_KEY));
+  if (!ok) { if (limited('adm' + ip, 8, 15 * 60e3)) return res.status(429).json({ error: 'Too many wrong keys. Wait 15 minutes.' }); return res.status(403).json({ error: 'Wrong admin key.' }); }
+  return f(req, res);
+});
+const adminUser = u => ({ id: u.id, uname: u.uname, name: u.name, gender: u.gender, dept: u.dept, level: u.level, hall: u.hall, room: u.room, created: +u.created || 0, banned: !!u.banned, online: clients.has(u.id) });
+app.get('/api/admin/summary', admin(async (req, res) => res.json({ ...(await store.counts()), online: clients.size })));
+app.get('/api/admin/reports', admin(async (req, res) => {
+  const l = await store.reports(); const names = {};
+  for (const id of new Set(l.flatMap(r => [r.src, r.target]))) { const u = await store.userById(id); names[id] = u ? { name: u.name, uname: u.uname, banned: !!u.banned } : { name: 'Deleted', uname: '' }; }
+  res.json({ reports: l.map(r => ({ id: r.id, ts: +r.ts, reason: r.reason, resolved: !!r.resolved, from: { id: r.src, ...names[r.src] }, target: { id: r.target, ...names[r.target] } })) });
+}));
+app.post('/api/admin/reports/:id/resolve', admin(async (req, res) => { await store.resolveReport(+req.params.id); res.json({ ok: true }); }));
+app.get('/api/admin/users', admin(async (req, res) => res.json({ users: (await store.listUsers(clean(req.query.q, 40))).map(adminUser) })));
+app.post('/api/admin/ban', admin(async (req, res) => {
+  const id = +req.body?.id, on = req.body?.on !== false; const u = await store.userById(id); if (!u) return res.status(404).json({ error: 'Player not found.' });
+  await store.updateUser(id, { banned: on }); if (on) clients.get(id)?.ws.close(4001, 'banned');
+  res.json({ ok: true, msg: on ? `${u.name} is banned.` : `${u.name} is unbanned.` });
+}));
+app.get('/api/admin/posts', admin(async (req, res) => res.json({ posts: (await store.adminPosts()).map(p => ({ id: p.id, uid: p.uid, name: p.name, text: p.text, ts: +p.ts })) })));
+app.post('/api/admin/posts/:id/delete', admin(async (req, res) => { await store.delPost(+req.params.id); res.json({ ok: true }); }));
 
 app.use(express.static(path.join(DIR, '..', 'public'), { maxAge: '1h', setHeaders: (res, p) => { if (/index\.html$|sw\.js$/.test(p)) res.setHeader('Cache-Control', 'no-cache'); } }));
 

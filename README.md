@@ -43,7 +43,17 @@ Free Render instances sleep after 15 minutes without visitors, so the first load
 | `SESSION_SECRET` | Signs login tokens. Set it once and keep it, or everyone gets logged out on restart |
 | `SIGNUP_CODE` | Optional. If set, sign-up needs this code |
 | `CORS_ORIGINS` | Comma-separated list of sites allowed to call the API, such as `https://du-life.vercel.app`. `*` allows any |
-| `ADMIN_KEY` | Unlocks `GET /api/admin/reports?key=…` and `POST /api/admin/ban {key, id}` |
+| `ADMIN_KEY` | Password for the moderation page at `/admin.html` |
+
+## Moderation
+
+Open `https://du-life.vercel.app/admin.html` and enter the `ADMIN_KEY` from Render (Dashboard → du-life → Environment). You can:
+
+- read reports, see who reported whom and why, ban the player, and mark the report resolved
+- search players by name, username or ID, and ban or unban them (a ban logs them out at once)
+- delete Buzz posts
+
+The key is sent in a header, never in the link, and stays only in that browser tab. Eight wrong keys in 15 minutes locks the page for that network for 15 minutes. To change the key, edit `ADMIN_KEY` on Render; the old one stops working after the redeploy.
 
 ## Change things
 
@@ -76,5 +86,5 @@ public/vendor/        three.js
 - Date of birth is never shown to other players. Dating is only offered between adults (18+), only between friends, and only when both say yes.
 - Room numbers and dates of birth are never sent to other players. The online list shows only a rough location (on campus, in a hall, in a building).
 - Private messages and money transfers only work between friends. Blocking hides the other player's chat and ends any friendship or relationship.
-- Reports are stored for you to review with `ADMIN_KEY`; you can ban accounts.
+- Reports are reviewed on the admin page (`/admin.html`), where you can ban players and delete Buzz posts.
 - Before a big launch, add a short code of conduct and decide who moderates.
