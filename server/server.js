@@ -1,0 +1,306 @@
+// DU Life online server: accounts, saves, live presence, chat, DMs, friends, roommates and dating.
+// Run: node server/server.js   (set DATABASE_URL for Postgres; otherwise data is kept in server/data.json)
+import express from 'express';
+import http from 'http';
+import crypto from 'crypto';
+import fs from 'fs';
+import path from 'path';
+import { fileURLToPath } from 'url';
+import { WebSocketServer } from 'ws';
+import { HALLS, ROOMS, ROOM_CAP, DEPTS, LEVELS, ageFrom } from '../public/js/config.js';
+
+const DIR = path.dirname(fileURLToPath(import.meta.url));
+const PORT = process.env.PORT || 8080;
+const SECRET = process.env.SESSION_SECRET || (() => { console.warn('SESSION_SECRET not set: using a random one (everyone is logged out on restart).'); return crypto.randomBytes(32).toString('hex'); })();
+const SIGNUP_CODE = process.env.SIGNUP_CODE || '';
+const ADMIN_KEY = process.env.ADMIN_KEY || '';
+
+/* ---------------- storage ---------------- */
+function fileStore(file) {
+  let d = { seq: 1, users: [], rels: [], msgs: [], reports: [], blocks: [] };
+  try { d = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { }
+  d.tx = d.tx || []; d.posts = d.posts || []; d.likes = d.likes || []; d.pseq = d.pseq || 1;
+  let t = null; const save = () => { clearTimeout(t); t = setTimeout(() => fs.writeFile(file, JSON.stringify(d), () => { }), 400); };
+  const key = (a, b) => a < b ? [a, b] : [b, a];
+  return {
+    async createUser(u) { u.id = d.seq++; d.users.push(u); save(); return u; },
+    async userByName(n) { return d.users.find(u => u.uname === n) || null; },
+    async userById(id) { return d.users.find(u => u.id === id) || null; },
+    async updateUser(id, f) { const u = d.users.find(x => x.id === id); if (u) Object.assign(u, f); save(); },
+    async roomMates(hall, room) { return d.users.filter(u => u.hall === hall && u.room === room); },
+    async roomCounts(hall) { const c = {}; for (const u of d.users) if (u.hall === hall) c[u.room] = (c[u.room] || 0) + 1; return c; },
+    async rels(id) { return d.rels.filter(r => r.a === id || r.b === id); },
+    async setRel(x, y, kind, status, src) { const [a, b] = key(x, y); let r = d.rels.find(r => r.a === a && r.b === b && r.kind === kind); if (!r) { r = { a, b, kind }; d.rels.push(r); } r.status = status; r.src = src; save(); },
+    async delRel(x, y, kind) { const [a, b] = key(x, y); d.rels = d.rels.filter(r => !(r.a === a && r.b === b && r.kind === kind)); save(); },
+    async addMsg(x, y, src, text) { const [a, b] = key(x, y); const m = { id: d.msgs.length + 1, a, b, src, text, ts: Date.now() }; d.msgs.push(m); if (d.msgs.length > 20000) d.msgs.splice(0, 5000); save(); return m; },
+    async msgs(x, y) { const [a, b] = key(x, y); return d.msgs.filter(m => m.a === a && m.b === b).slice(-60); },
+    async convos(me) { const last = {}; for (const m of d.msgs) if (m.a === me || m.b === me) last[m.a === me ? m.b : m.a] = m; return Promise.all(Object.entries(last).sort((x, y) => y[1].ts - x[1].ts).slice(0, 40).map(async ([id, m]) => { const u = d.users.find(x => x.id === +id); return u && { id: +id, name: u.name, look: typeof u.look === 'string' ? JSON.parse(u.look) : u.look, text: m.text, ts: m.ts, mine: m.src === me }; })).then(l => l.filter(Boolean)); },
+    async addReport(src, target, reason) { d.reports.push({ src, target, reason, ts: Date.now() }); save(); },
+    async reports() { return d.reports.slice(-200); },
+    async block(a, b) { if (!d.blocks.some(x => x.a === a && x.b === b)) d.blocks.push({ a, b }); save(); },
+    async blocks(id) { return d.blocks.filter(x => x.a === id || x.b === id); },
+    async addTx(src, dst, amount, note) { d.tx.push({ id: d.tx.length + 1, src, dst, amount, note, ts: Date.now(), claimed: false }); save(); },
+    async claimTx(dst) { const l = d.tx.filter(t => t.dst === dst && !t.claimed); l.forEach(t => t.claimed = true); if (l.length) save(); return l; },
+    async addPost(uid, name, text) { const p = { id: d.pseq++, uid, name, text, ts: Date.now() }; d.posts.push(p); if (d.posts.length > 3000) d.posts.splice(0, 500); save(); return p; },
+    async posts(me, before) { const l = d.posts.filter(p => !before || p.id < before).slice(-40).reverse(); return l.map(p => ({ ...p, likes: d.likes.filter(x => x.pid === p.id).length, liked: d.likes.some(x => x.pid === p.id && x.uid === me) })); },
+    async post(id) { return d.posts.find(p => p.id === id) || null; },
+    async delPost(id) { d.posts = d.posts.filter(p => p.id !== id); d.likes = d.likes.filter(x => x.pid !== id); save(); },
+    async toggleLike(pid, uid) { const i = d.likes.findIndex(x => x.pid === pid && x.uid === uid); if (i >= 0) d.likes.splice(i, 1); else d.likes.push({ pid, uid }); save(); }
+  };
+}
+async function pgStore(url) {
+  const { default: pg } = await import('pg');
+  const pool = new pg.Pool({ connectionString: url, ssl: /localhost|127\.0\.0\.1/.test(url) ? false : { rejectUnauthorized: false }, max: 8 });
+  await pool.query(`
+    create table if not exists users(id serial primary key, uname text unique not null, name text, pass text, gender text, dob text, dept text, level int, hall text, room text, look jsonb, state jsonb, created bigint, banned boolean default false);
+    create table if not exists rels(a int, b int, kind text, status text, src int, primary key(a,b,kind));
+    create table if not exists msgs(id serial primary key, a int, b int, src int, text text, ts bigint);
+    create index if not exists msgs_ab on msgs(a,b,id);
+    create table if not exists reports(id serial primary key, src int, target int, reason text, ts bigint);
+    create table if not exists blocks(a int, b int, primary key(a,b));
+    create table if not exists tx(id serial primary key, src int, dst int, amount int, note text, ts bigint, claimed boolean default false);
+    create table if not exists posts(id serial primary key, uid int, name text, text text, ts bigint);
+    create table if not exists likes(pid int, uid int, primary key(pid,uid));
+    create index if not exists users_room on users(hall, room);
+    alter table users alter column room type text using room::text;`);
+  const q = (s, p) => pool.query(s, p).then(r => r.rows);
+  const key = (a, b) => a < b ? [a, b] : [b, a];
+  return {
+    async createUser(u) { const r = await q('insert into users(uname,name,pass,gender,dob,dept,level,hall,room,look,state,created) values($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) returning id', [u.uname, u.name, u.pass, u.gender, u.dob, u.dept, u.level, u.hall, u.room, u.look, u.state, u.created]); u.id = r[0].id; return u; },
+    async userByName(n) { return (await q('select * from users where uname=$1', [n]))[0] || null; },
+    async userById(id) { return (await q('select * from users where id=$1', [id]))[0] || null; },
+    async updateUser(id, f) { const k = Object.keys(f); if (!k.length) return; await q(`update users set ${k.map((x, i) => `${x}=$${i + 2}`).join(',')} where id=$1`, [id, ...k.map(x => f[x])]); },
+    async roomMates(hall, room) { return q('select * from users where hall=$1 and room=$2', [hall, room]); },
+    async roomCounts(hall) { const r = await q('select room, count(*)::int n from users where hall=$1 group by room', [hall]); const c = {}; r.forEach(x => c[x.room] = x.n); return c; },
+    async rels(id) { return q('select * from rels where a=$1 or b=$1', [id]); },
+    async setRel(x, y, kind, status, src) { const [a, b] = key(x, y); await q('insert into rels(a,b,kind,status,src) values($1,$2,$3,$4,$5) on conflict(a,b,kind) do update set status=$4, src=$5', [a, b, kind, status, src]); },
+    async delRel(x, y, kind) { const [a, b] = key(x, y); await q('delete from rels where a=$1 and b=$2 and kind=$3', [a, b, kind]); },
+    async addMsg(x, y, src, text) { const [a, b] = key(x, y); const r = await q('insert into msgs(a,b,src,text,ts) values($1,$2,$3,$4,$5) returning *', [a, b, src, text, Date.now()]); return r[0]; },
+    async msgs(x, y) { const [a, b] = key(x, y); return (await q('select * from msgs where a=$1 and b=$2 order by id desc limit 60', [a, b])).reverse(); },
+    async convos(me) { const r = await q(`select distinct on (other) other, m.text, m.ts, m.src, u.name, u.look from (select case when a=$1 then b else a end other, * from msgs where a=$1 or b=$1) m join users u on u.id=m.other order by other, m.id desc`, [me]); return r.sort((x, y) => y.ts - x.ts).slice(0, 40).map(x => ({ id: x.other, name: x.name, look: typeof x.look === 'string' ? JSON.parse(x.look) : x.look, text: x.text, ts: +x.ts, mine: x.src === me })); },
+    async addReport(src, target, reason) { await q('insert into reports(src,target,reason,ts) values($1,$2,$3,$4)', [src, target, reason, Date.now()]); },
+    async reports() { return q('select * from reports order by id desc limit 200'); },
+    async block(a, b) { await q('insert into blocks(a,b) values($1,$2) on conflict do nothing', [a, b]); },
+    async blocks(id) { return q('select * from blocks where a=$1 or b=$1', [id]); },
+    async addTx(src, dst, amount, note) { await q('insert into tx(src,dst,amount,note,ts) values($1,$2,$3,$4,$5)', [src, dst, amount, note, Date.now()]); },
+    async claimTx(dst) { return q('update tx set claimed=true where dst=$1 and claimed=false returning *', [dst]); },
+    async addPost(uid, name, text) { return (await q('insert into posts(uid,name,text,ts) values($1,$2,$3,$4) returning *', [uid, name, text, Date.now()]))[0]; },
+    async posts(me, before) { return q(`select p.*, (select count(*)::int from likes l where l.pid=p.id) likes, exists(select 1 from likes l where l.pid=p.id and l.uid=$1) liked from posts p ${before ? 'where p.id < $2' : ''} order by p.id desc limit 40`, before ? [me, before] : [me]); },
+    async post(id) { return (await q('select * from posts where id=$1', [id]))[0] || null; },
+    async delPost(id) { await q('delete from likes where pid=$1', [id]); await q('delete from posts where id=$1', [id]); },
+    async toggleLike(pid, uid) { const r = await q('delete from likes where pid=$1 and uid=$2 returning pid', [pid, uid]); if (!r.length) await q('insert into likes(pid,uid) values($1,$2) on conflict do nothing', [pid, uid]); }
+  };
+}
+const store = process.env.DATABASE_URL ? await pgStore(process.env.DATABASE_URL) : fileStore(path.join(DIR, 'data.json'));
+
+/* ---------------- auth helpers ---------------- */
+const hashPw = (pw, salt = crypto.randomBytes(16).toString('hex')) => salt + ':' + crypto.scryptSync(pw, salt, 32).toString('hex');
+const checkPw = (pw, stored) => { const [salt, h] = String(stored).split(':'); const a = Buffer.from(hashPw(pw, salt).split(':')[1], 'hex'), b = Buffer.from(h || '', 'hex'); return a.length === b.length && crypto.timingSafeEqual(a, b); };
+const sign = s => crypto.createHmac('sha256', SECRET).update(s).digest('base64url');
+const makeToken = id => { const p = `${id}.${Date.now() + 1000 * 60 * 60 * 24 * 60}`; return p + '.' + sign(p); };
+function readToken(t) { if (!t) return null; const i = t.lastIndexOf('.'); const p = t.slice(0, i); if (sign(p) !== t.slice(i + 1)) return null; const [id, exp] = p.split('.').map(Number); return exp > Date.now() ? id : null; }
+// pub() is what other players may see: no date of birth and no room number.
+const pub = u => ({ id: u.id, name: u.name, gender: u.gender, dept: u.dept, level: u.level, hall: u.hall, look: typeof u.look === 'string' ? JSON.parse(u.look) : u.look });
+const me = u => ({ ...pub(u), room: u.room, adult: ageFrom(u.dob) >= 18 });
+const clean = (s, n) => String(s || '').replace(/[\u0000-\u001f<>]/g, '').trim().slice(0, n);
+
+/* ---------------- http ---------------- */
+const app = express();
+app.use((req, res, next) => {
+  const allow = (process.env.CORS_ORIGINS || '*').split(',').map(s => s.trim());
+  const o = req.headers.origin;
+  if (o && (allow.includes('*') || allow.includes(o))) { res.setHeader('Access-Control-Allow-Origin', o); res.setHeader('Vary', 'Origin'); res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization'); res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, OPTIONS'); res.setHeader('Access-Control-Max-Age', '86400'); }
+  if (req.method === 'OPTIONS') return res.status(204).end();
+  next();
+});
+app.use(express.json({ limit: '300kb' }));
+app.use((req, res, next) => { res.setHeader('X-Content-Type-Options', 'nosniff'); next(); });
+const wrap = f => (req, res) => f(req, res).catch(e => { console.error(e); res.status(500).json({ error: 'Server error' }); });
+const auth = f => wrap(async (req, res) => {
+  const id = readToken((req.headers.authorization || '').replace(/^Bearer /, ''));
+  const u = id && await store.userById(id);
+  if (!u) return res.status(401).json({ error: 'Please log in again.' });
+  if (u.banned) return res.status(403).json({ error: 'This account has been banned.' });
+  req.u = u; return f(req, res);
+});
+const hits = new Map();
+function limited(key, n, ms) { const now = Date.now(); const a = (hits.get(key) || []).filter(t => now - t < ms); a.push(now); hits.set(key, a); return a.length > n; }
+
+app.get('/api/health', (req, res) => res.json({ ok: true, online: clients.size }));
+app.get('/api/rooms/:hall', wrap(async (req, res) => { if (!HALLS.some(h => h.id === req.params.hall)) return res.status(404).json({}); res.json({ cap: ROOM_CAP, rooms: ROOMS, counts: await store.roomCounts(req.params.hall) }); }));
+app.post('/api/register', wrap(async (req, res) => {
+  if (limited('reg' + req.ip, 8, 3600e3)) return res.status(429).json({ error: 'Too many sign-ups from here. Try later.' });
+  const b = req.body || {};
+  const uname = clean(b.username, 20).toLowerCase(), name = clean(b.name, 20);
+  if (!/^[a-z0-9_.]{3,20}$/.test(uname)) return res.status(400).json({ error: 'Username: 3 to 20 letters, numbers, dots or underscores.' });
+  if (name.length < 2) return res.status(400).json({ error: 'Enter your display name.' });
+  if (String(b.password || '').length < 6) return res.status(400).json({ error: 'Password must be at least 6 characters.' });
+  if (SIGNUP_CODE && b.code !== SIGNUP_CODE) return res.status(400).json({ error: 'Wrong school sign-up code.' });
+  if (!['M', 'F'].includes(b.gender)) return res.status(400).json({ error: 'Choose your gender for hall placement.' });
+  const age = ageFrom(b.dob); if (age < 14 || age > 80) return res.status(400).json({ error: 'Enter a valid date of birth.' });
+  if (!DEPTS[b.dept]) return res.status(400).json({ error: 'Choose your department.' });
+  const level = LEVELS.includes(+b.level) ? +b.level : 100;
+  const hall = HALLS.find(h => h.id === b.hall); if (!hall || hall.g !== b.gender) return res.status(400).json({ error: 'Choose a hall for your gender.' });
+  const room = String(b.room || '').toUpperCase(); if (!ROOMS.includes(room)) return res.status(400).json({ error: 'Choose a room, like A1 or B4.' });
+  if ((await store.roomMates(hall.id, room)).length >= ROOM_CAP) return res.status(400).json({ error: `Room ${room} is full. Pick another room.` });
+  if (await store.userByName(uname)) return res.status(400).json({ error: 'That username is taken.' });
+  const u = await store.createUser({ uname, name, pass: hashPw(String(b.password)), gender: b.gender, dob: String(b.dob).slice(0, 10), dept: b.dept, level, hall: hall.id, room, look: JSON.stringify(b.look || {}), state: null, created: Date.now() });
+  res.json({ token: makeToken(u.id), user: me(u), state: null });
+}));
+app.post('/api/login', wrap(async (req, res) => {
+  if (limited('log' + req.ip, 20, 600e3)) return res.status(429).json({ error: 'Too many attempts. Wait a few minutes.' });
+  const u = await store.userByName(clean(req.body?.username, 20).toLowerCase());
+  if (!u || !checkPw(String(req.body?.password || ''), u.pass)) return res.status(400).json({ error: 'Wrong username or password.' });
+  if (u.banned) return res.status(403).json({ error: 'This account has been banned.' });
+  res.json({ token: makeToken(u.id), user: me(u), state: typeof u.state === 'string' ? JSON.parse(u.state) : u.state });
+}));
+app.get('/api/me', auth(async (req, res) => res.json({ user: me(req.u), state: typeof req.u.state === 'string' ? JSON.parse(req.u.state) : req.u.state })));
+app.put('/api/state', auth(async (req, res) => { await store.updateUser(req.u.id, { state: JSON.stringify(req.body?.state || null) }); res.json({ ok: true }); }));
+app.put('/api/look', auth(async (req, res) => { const look = req.body?.look || {}; await store.updateUser(req.u.id, { look: JSON.stringify(look) }); const c = clients.get(req.u.id); if (c) { c.look = look; toScene(c.scene, { t: 'look', id: c.id, look }, c.id); } res.json({ ok: true }); }));
+app.get('/api/user/:id', auth(async (req, res) => { const u = await store.userById(+req.params.id); if (!u) return res.status(404).json({ error: 'Not found' }); res.json({ user: { ...pub(u), mate: u.hall === req.u.hall && u.room === req.u.room && u.id !== req.u.id }, online: clients.has(u.id), rel: relView(await store.rels(req.u.id), req.u.id, u.id) }); }));
+function relView(rels, me, other) {
+  const r = { friend: null, date: null };
+  for (const x of rels) if ((x.a === me && x.b === other) || (x.b === me && x.a === other)) r[x.kind] = { status: x.status, mine: x.src === me };
+  return r;
+}
+app.get('/api/social', auth(async (req, res) => {
+  const me = req.u.id, rels = await store.rels(me), ids = [...new Set(rels.map(r => r.a === me ? r.b : r.a))];
+  const users = Object.fromEntries((await Promise.all(ids.map(id => store.userById(id)))).filter(Boolean).map(u => [u.id, { ...pub(u), online: clients.has(u.id) }]));
+  const out = { friends: [], incoming: [], outgoing: [], partner: null, dateIn: [], dateOut: [] };
+  for (const r of rels) {
+    const o = users[r.a === me ? r.b : r.a]; if (!o) continue;
+    if (r.kind === 'friend') (r.status === 'accepted' ? out.friends : r.src === me ? out.outgoing : out.incoming).push(o);
+    else if (r.status === 'accepted') out.partner = o; else (r.src === me ? out.dateOut : out.dateIn).push(o);
+  }
+  const mates = (await store.roomMates(req.u.hall, req.u.room)).filter(u => u.id !== me).map(u => ({ ...pub(u), online: clients.has(u.id) }));
+  res.json({ ...out, roommates: mates });
+}));
+app.get('/api/convos', auth(async (req, res) => res.json({ convos: await store.convos(req.u.id) })));
+app.get('/api/dm/:id', auth(async (req, res) => res.json({ msgs: await store.msgs(req.u.id, +req.params.id) })));
+async function blockedEither(a, b) { return (await store.blocks(a)).some(x => (x.a === a && x.b === b) || (x.a === b && x.b === a)); }
+app.post('/api/friend', auth(async (req, res) => {
+  const me = req.u.id, to = +req.body?.to; const o = await store.userById(to); if (!o || to === me) return res.status(400).json({ error: 'Player not found.' });
+  if (await blockedEither(me, to)) return res.status(400).json({ error: 'You cannot add this player.' });
+  const rv = relView(await store.rels(me), me, to);
+  if (rv.friend?.status === 'accepted') return res.json({ ok: true, msg: 'Already friends.' });
+  if (rv.friend && !rv.friend.mine) { await store.setRel(me, to, 'friend', 'accepted', me); push(to, { t: 'notice', kind: 'friendOk', from: pub(req.u) }); return res.json({ ok: true, msg: `You and ${o.name} are now friends.` }); }
+  await store.setRel(me, to, 'friend', 'pending', me); push(to, { t: 'notice', kind: 'friendReq', from: pub(req.u) });
+  res.json({ ok: true, msg: `Friend request sent to ${o.name}.` });
+}));
+app.post('/api/friend/remove', auth(async (req, res) => { const to = +req.body?.to; await store.delRel(req.u.id, to, 'friend'); await store.delRel(req.u.id, to, 'date'); res.json({ ok: true }); }));
+app.post('/api/date', auth(async (req, res) => {
+  const me = req.u.id, to = +req.body?.to, o = await store.userById(to);
+  if (!o || to === me) return res.status(400).json({ error: 'Player not found.' });
+  if (ageFrom(req.u.dob) < 18) return res.status(400).json({ error: 'Dating is only for players aged 18 and over.' });
+  if (ageFrom(o.dob) < 18) return res.status(400).json({ error: 'Dating is not available with this player.' });
+  if (await blockedEither(me, to)) return res.status(400).json({ error: 'You cannot ask this player out.' });
+  const mine = await store.rels(me), rv = relView(mine, me, to);
+  if (rv.friend?.status !== 'accepted') return res.status(400).json({ error: 'Become friends first.' });
+  if (mine.some(r => r.kind === 'date' && r.status === 'accepted')) return res.status(400).json({ error: 'You are already in a relationship. End it first.' });
+  if ((await store.rels(to)).some(r => r.kind === 'date' && r.status === 'accepted')) return res.status(400).json({ error: `${o.name} is already taken.` });
+  if (rv.date && !rv.date.mine) { await store.setRel(me, to, 'date', 'accepted', me); setPartner(me, to); push(to, { t: 'notice', kind: 'dateOk', from: pub(req.u) }); return res.json({ ok: true, msg: `You and ${o.name} are now a couple.` }); }
+  await store.setRel(me, to, 'date', 'pending', me); push(to, { t: 'notice', kind: 'dateReq', from: pub(req.u) });
+  res.json({ ok: true, msg: `You asked ${o.name} out. Waiting for an answer.` });
+}));
+app.post('/api/date/end', auth(async (req, res) => { const to = +req.body?.to; await store.delRel(req.u.id, to, 'date'); setPartner(req.u.id, null); setPartner(to, null); push(to, { t: 'notice', kind: 'dateEnd', from: pub(req.u) }); res.json({ ok: true }); }));
+app.post('/api/report', auth(async (req, res) => { await store.addReport(req.u.id, +req.body?.target, clean(req.body?.reason, 300)); res.json({ ok: true }); }));
+app.post('/api/block', auth(async (req, res) => { const to = +req.body?.target; await store.block(req.u.id, to); await store.delRel(req.u.id, to, 'friend'); await store.delRel(req.u.id, to, 'date'); const c = clients.get(req.u.id); if (c) c.blocks.add(to); const o = clients.get(to); if (o) o.blocks.add(req.u.id); res.json({ ok: true }); }));
+async function canDm(a, b) {
+  if (await blockedEither(a.id, b.id)) return false;
+  const rv = relView(await store.rels(a.id), a.id, b.id);
+  return rv.friend?.status === 'accepted';
+}
+app.get('/api/online', auth(async (req, res) => {
+  const mine = clients.get(req.u.id); const coarse = s => !s || s === 'campus' ? 'campus' : s.startsWith('room:') ? 'room' : s.startsWith('lobby:') ? 'lobby:' + s.split(':')[1] : 'building';
+  const out = []; for (const c of clients.values()) { if (c.id === req.u.id || c.blocks.has(req.u.id) || mine?.blocks.has(c.id)) continue; out.push({ id: c.id, name: c.name, look: c.look, dept: c.dept, level: c.level, where: coarse(c.scene) }); if (out.length >= 80) break; }
+  res.json({ online: out, total: clients.size });
+}));
+app.post('/api/transfer', auth(async (req, res) => {
+  const to = +req.body?.to, amount = Math.floor(+req.body?.amount || 0), note = clean(req.body?.note, 80);
+  if (!(amount >= 100 && amount <= 500000)) return res.status(400).json({ error: 'Send between \u20A6100 and \u20A6500,000.' });
+  const o = await store.userById(to); if (!o || to === req.u.id) return res.status(400).json({ error: 'Player not found.' });
+  if (relView(await store.rels(req.u.id), req.u.id, to).friend?.status !== 'accepted') return res.status(400).json({ error: 'You can only send money to friends.' });
+  if (limited('tx' + req.u.id, 10, 3600e3)) return res.status(429).json({ error: 'Too many transfers. Try again later.' });
+  await store.addTx(req.u.id, to, amount, note); push(to, { t: 'money', from: req.u.name, amount, note });
+  res.json({ ok: true, msg: `Sent \u20A6${amount.toLocaleString()} to ${o.name}.` });
+}));
+app.post('/api/transfers/claim', auth(async (req, res) => {
+  const l = await store.claimTx(req.u.id); const names = {};
+  for (const t of l) { if (!names[t.src]) names[t.src] = (await store.userById(t.src))?.name || 'Someone'; }
+  res.json({ tx: l.map(t => ({ amount: t.amount, note: t.note, from: names[t.src], ts: +t.ts })) });
+}));
+app.get('/api/posts', auth(async (req, res) => { const bl = new Set((await store.blocks(req.u.id)).map(x => x.a === req.u.id ? x.b : x.a)); res.json({ posts: (await store.posts(req.u.id, +req.query.before || 0)).filter(p => !bl.has(p.uid)).map(p => ({ id: p.id, uid: p.uid, name: p.name, text: p.text, ts: +p.ts, likes: p.likes, liked: !!p.liked })) }); }));
+app.post('/api/posts', auth(async (req, res) => {
+  const text = clean(req.body?.text, 280); if (text.length < 2) return res.status(400).json({ error: 'Write something first.' });
+  if (limited('post' + req.u.id, 1, 30e3)) return res.status(429).json({ error: 'Wait a few seconds before posting again.' });
+  const p = await store.addPost(req.u.id, req.u.name, text);
+  const str = JSON.stringify({ t: 'post', id: p.id, name: p.name }); for (const c of clients.values()) if (c.ws.readyState === 1 && c.id !== req.u.id && !c.blocks.has(req.u.id)) c.ws.send(str);
+  res.json({ ok: true });
+}));
+app.post('/api/posts/:id/like', auth(async (req, res) => { const p = await store.post(+req.params.id); if (!p) return res.status(404).json({ error: 'Post not found.' }); await store.toggleLike(p.id, req.u.id); res.json({ ok: true }); }));
+app.post('/api/posts/:id/delete', auth(async (req, res) => { const p = await store.post(+req.params.id); if (!p || p.uid !== req.u.id) return res.status(403).json({ error: 'You can only delete your own posts.' }); await store.delPost(p.id); res.json({ ok: true }); }));
+app.get('/api/admin/reports', wrap(async (req, res) => { if (!ADMIN_KEY || req.query.key !== ADMIN_KEY) return res.status(403).end(); res.json(await store.reports()); }));
+app.post('/api/admin/ban', wrap(async (req, res) => { if (!ADMIN_KEY || req.body?.key !== ADMIN_KEY) return res.status(403).end(); await store.updateUser(+req.body.id, { banned: true }); clients.get(+req.body.id)?.ws.close(); res.json({ ok: true }); }));
+
+app.use(express.static(path.join(DIR, '..', 'public'), { maxAge: '1h', setHeaders: (res, p) => { if (/index\.html$|sw\.js$/.test(p)) res.setHeader('Cache-Control', 'no-cache'); } }));
+
+/* ---------------- realtime ---------------- */
+const server = http.createServer(app);
+const wss = new WebSocketServer({ server, path: '/ws', maxPayload: 8 * 1024 });
+const clients = new Map(); // id -> client
+const scenes = new Map(); // scene -> Set(id)
+const send = (c, m) => { if (c.ws.readyState === 1) c.ws.send(JSON.stringify(m)); };
+const push = (id, m) => { const c = clients.get(id); if (c) send(c, m); };
+function setPartner(a, b) { const c = clients.get(a); if (c) { c.partner = b; if (c.scene) toScene(c.scene, { t: 'partner', id: a, p: b }); } const d = b && clients.get(b); if (d) { d.partner = a; if (d.scene) toScene(d.scene, { t: 'partner', id: b, p: a }); } }
+function toScene(scene, m, except) { const s = scenes.get(scene); if (!s) return; const str = JSON.stringify(m); for (const id of s) { if (id === except) continue; const c = clients.get(id); if (c && c.ws.readyState === 1 && !(m.id && c.blocks.has(m.id))) c.ws.send(str); } }
+const view = c => ({ id: c.id, name: c.name, look: c.look, dept: c.dept, level: c.level, x: c.x, z: c.z, ry: c.ry, a: c.a, p: c.partner });
+function leave(c) { if (!c.scene) return; scenes.get(c.scene)?.delete(c.id); toScene(c.scene, { t: 'p-', id: c.id }); c.scene = null; }
+const SCENE_RE = /^(campus|lobby:[A-Z]{2}|room:[A-Z]{2}:[A-Z]\d{1,2}|b:[a-z]{2,12})$/;
+
+wss.on('connection', async (ws, req) => {
+  const id = readToken(new URL(req.url, 'http://x').searchParams.get('t'));
+  const u = id && await store.userById(id);
+  if (!u || u.banned) { ws.close(4001, 'auth'); return; }
+  clients.get(u.id)?.ws.close(4002, 'elsewhere');
+  const rels = await store.rels(u.id), bl = await store.blocks(u.id);
+  const partner = rels.find(r => r.kind === 'date' && r.status === 'accepted');
+  const c = { id: u.id, ws, name: u.name, look: pub(u).look, dept: u.dept, level: u.level, hall: u.hall, room: u.room, scene: null, x: 0, z: 0, ry: 0, a: 'idle', dirty: false, lastChat: 0, partner: partner ? (partner.a === u.id ? partner.b : partner.a) : null, blocks: new Set(bl.map(x => x.a === u.id ? x.b : x.a)) };
+  clients.set(u.id, c);
+  send(c, { t: 'hello', id: u.id, online: clients.size });
+  ws.on('message', async raw => {
+    let m; try { m = JSON.parse(raw); } catch { return; }
+    if (m.t === 'join') {
+      const sc = String(m.scene || ''); if (!SCENE_RE.test(sc)) return;
+      if (sc.startsWith('room:') && sc !== `room:${c.hall}:${c.room}`) return send(c, { t: 'notice', kind: 'text', text: 'That is not your room.' });
+      leave(c); c.scene = sc; c.x = +m.x || 0; c.z = +m.z || 0; c.ry = +m.ry || 0;
+      if (!scenes.has(sc)) scenes.set(sc, new Set()); const s = scenes.get(sc);
+      send(c, { t: 'scene', scene: sc, players: [...s].map(i => clients.get(i)).filter(o => o && !c.blocks.has(o.id)).map(view) });
+      s.add(c.id); toScene(sc, { t: 'p+', p: view(c) }, c.id);
+    } else if (m.t === 'pos' && c.scene) {
+      c.x = +m.x || 0; c.z = +m.z || 0; c.ry = +m.ry || 0; c.a = String(m.a || 'idle').slice(0, 8); c.dirty = true;
+    } else if (m.t === 'chat' && c.scene) {
+      const text = clean(m.text, 160); const now = Date.now(); if (!text || now - c.lastChat < 900) return; c.lastChat = now;
+      toScene(c.scene, { t: 'chat', id: c.id, name: c.name, text });
+    } else if (m.t === 'dm') {
+      const to = +m.to, text = clean(m.text, 400); const now = Date.now(); if (!text || now - c.lastChat < 500 || c.blocks.has(to)) return; c.lastChat = now;
+      const meU = await store.userById(c.id), toU = await store.userById(to); if (!toU) return;
+      if (!(await canDm(meU, toU))) return send(c, { t: 'notice', kind: 'text', text: 'Add them as a friend first to send messages.' });
+      const msg = await store.addMsg(c.id, to, c.id, text);
+      const out = { t: 'dm', from: c.id, to, name: c.name, text, ts: msg.ts };
+      send(c, out); push(to, out);
+    } else if (m.t === 'emote' && c.scene) {
+      toScene(c.scene, { t: 'emote', id: c.id, e: String(m.e).slice(0, 8) }, c.id);
+    }
+  });
+  ws.on('close', () => { if (clients.get(c.id) === c) { leave(c); clients.delete(c.id); } });
+});
+setInterval(() => {
+  for (const [sc, set] of scenes) {
+    const l = []; for (const id of set) { const c = clients.get(id); if (c?.dirty) { c.dirty = false; l.push([c.id, +c.x.toFixed(2), +c.z.toFixed(2), +c.ry.toFixed(2), c.a]); } }
+    if (l.length) { const str = JSON.stringify({ t: 'pp', l }); for (const id of set) { const c = clients.get(id); if (c && c.ws.readyState === 1) c.ws.send(str); } }
+    if (!set.size) scenes.delete(sc);
+  }
+}, 100);
+setInterval(() => { for (const c of clients.values()) if (c.ws.readyState === 1) c.ws.ping(); }, 25000);
+
+server.listen(PORT, () => console.log(`DU Life server on http://localhost:${PORT} (${process.env.DATABASE_URL ? 'Postgres' : 'file storage'})`));
