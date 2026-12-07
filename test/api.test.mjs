@@ -52,9 +52,9 @@ async function main() {
   try { fs.unlinkSync(DATA); } catch { }
   if (process.env.TEST_DATABASE_URL) { // a throwaway test database: start empty every run (never point this at the live database)
     const { default: pg } = await import('pg'); const c = new pg.Client({ connectionString: process.env.TEST_DATABASE_URL }); await c.connect();
-    await c.query('drop table if exists users, rels, msgs, reports, blocks, tx, posts, likes cascade'); await c.end();
+    await c.query('drop table if exists users, rels, msgs, reports, blocks, tx, posts, likes, elections, cands, votes cascade'); await c.end();
   }
-  const env = { ...process.env, PORT: String(PORT), ADMIN_KEY: ADMIN, SESSION_SECRET: 'test-secret', CORS_ORIGINS: 'https://du-life.vercel.app,https://du-life-*-excels-projects-7763f24d.vercel.app', DATA_FILE: DATA, TRANSFER_MIN_AGE_HOURS: '0' };
+  const env = { ...process.env, PORT: String(PORT), ADMIN_KEY: ADMIN, SESSION_SECRET: 'test-secret', CORS_ORIGINS: 'https://du-life.vercel.app,https://du-life-*-excels-projects-7763f24d.vercel.app', DATA_FILE: DATA, TRANSFER_MIN_AGE_HOURS: '0', VOTE_MIN_AGE_HOURS: '0', TOGETHER_SECONDS: '3' };
   delete env.DATABASE_URL; if (process.env.TEST_DATABASE_URL) env.DATABASE_URL = process.env.TEST_DATABASE_URL;
   const srv = spawn(process.execPath, [path.join(ROOT, 'server', 'server.js')], { env, stdio: ['ignore', 'pipe', 'pipe'] });
   let srvLog = ''; srv.stdout.on('data', d => srvLog += d); srv.stderr.on('data', d => srvLog += d);
@@ -282,13 +282,123 @@ async function main() {
   const bip = '198.51.100.5'; let lock; for (let i = 0; i < 10; i++) lock = await req('api/admin/summary', { ip: bip, headers: { 'X-Admin-Key': 'nope' + i } });
   ok(lock.s === 429, 'N guessing the admin key is locked out', String(lock.s));
 
+  // ---------- admin: delete account ----------
+  {
+    const D = await user({ name: 'Delete Me' });
+    await req('api/friend', { token: D.token, body: { to: A.id } }); await req('api/friend', { token: A.token, body: { to: D.id } });
+    await req('api/posts', { token: D.token, body: { text: 'Soon gone' } });
+    const wd = await sock(D.token); await wd.wait(m => m.t === 'hello');
+    r = await req(`api/admin/users/${D.id}/delete`, { body: {} }); ok(r.s === 403, 'N delete account without the admin key');
+    r = await req('api/admin/users/abc/delete', { headers: ah, body: {} }); ok(r.s === 404, 'N delete account "abc" gives 404', String(r.s));
+    r = await req(`api/admin/users/${D.id}/delete`, { headers: ah, body: {} }); ok(r.s === 200 && /deleted/.test(r.j.msg), 'P admin deletes an account', JSON.stringify(r.j)); await sleep(300);
+    ok(wd.ws.closedCode === 4004, 'P deleted player is disconnected with the "deleted" code', String(wd.ws.closedCode));
+    r = await req('api/me', { token: D.token }); ok(r.s === 401, 'N deleted player\'s token stops working');
+    r = await req('api/login', { body: { username: D.username, password: 'secret12' } }); ok(r.s === 400, 'N deleted player cannot log in');
+    r = await req('api/social', { token: A.token }); ok(!r.j.friends?.some(p => p.id === D.id), 'P deleted player disappears from friends lists');
+    r = await req('api/posts', { token: A.token }); ok(!r.j.posts?.some(p => p.uid === D.id), 'P deleted player\'s posts are gone');
+    r = await req(`api/admin/users/${D.id}/delete`, { headers: ah, body: {} }); ok(r.s === 404, 'N deleting the same account twice gives 404');
+    r = await req('api/admin/users?q=' + encodeURIComponent(D.username), { headers: ah }); ok(r.j.users?.length === 0, 'P deleted player is gone from the admin list');
+    const reg = await req('api/register', { body: { username: D.username, password: 'secret12', name: 'Fresh Start', gender: 'F', dob: dob(20), dept: 'CSC', level: 100, hall: 'VH', room: 'D9' } });
+    ok(reg.s === 200, 'P the username can be registered again after deletion', JSON.stringify(reg.j));
+  }
+
+  // ---------- SDC summons ----------
+  {
+    const E = await user({ name: 'Rule Breaker' }); const we = await sock(E.token); await we.wait(m => m.t === 'hello');
+    r = await req('api/admin/sdc', { body: { id: E.id, reason: 'Fighting' } }); ok(r.s === 403, 'N SDC summons without the admin key');
+    r = await req('api/admin/sdc', { headers: ah, body: { id: E.id, reason: '  ' } }); ok(r.s === 400, 'N SDC summons with no reason');
+    r = await req('api/admin/sdc', { headers: ah, body: { id: 999999, reason: 'x' } }); ok(r.s === 404, 'N SDC summons for a missing player');
+    r = await req('api/admin/sdc', { headers: ah, body: { id: E.id, reason: 'Fighting in the cafeteria' } }); ok(r.s === 200, 'P admin summons a player to the SDC');
+    ok(!!(await we.wait(m => m.t === 'sdc' && /Fighting/.test(m.reason))), 'P summoned player is told at once (live)');
+    r = await req('api/me', { token: E.token }); ok(r.j.user?.sdc === 'Fighting in the cafeteria', 'P the summons is on the player\'s account until the hearing');
+    r = await req('api/sdc/done', { token: E.token, body: {} }); r = await req('api/me', { token: E.token }); ok(r.j.user?.sdc === '', 'P the summons clears after the hearing');
+    r = await req('api/sdc/done', { body: {} }); ok(r.s === 401, 'N clearing a summons needs a login');
+    we.close();
+  }
+
+  // ---------- elections ----------
+  {
+    const St = (o) => ({ lead: 0, charm: 0, dance: 0, sport: 0, disc: 100, ...o });
+    const E1 = await user({ name: 'Chioma Candidate' }), E2 = await user({ name: 'Ola Opponent' }), E3 = await user({ name: 'Voter Vic', gender: 'M', hall: 'RH' }), SE = await user({ name: 'Seni Software', dept: 'SEN' });
+    r = await req('api/elections', { token: E1.token }); const L = r.j.elections || [];
+    ok(r.s === 200 && L.length === 6 && L.filter(e => !e.dept).length === 3 && L.filter(e => e.dept === 'CSC').length === 3, 'P elections list: 3 SRC posts and 3 for my department', JSON.stringify(L.map(e => e.pos + ':' + e.dept)));
+    const pres = L.find(e => e.pos === 'dept_pres'), srcp = L.find(e => e.pos === 'src_pres'), soc = L.find(e => e.pos === 'src_soc');
+    ok(/Needs Leadership level 3/.test(pres.block), 'P a player without the skills is told what they need', pres.block);
+    r = await req(`api/elections/${pres.id}/run`, { token: E1.token, body: { slogan: 'Hi' } }); ok(r.s === 400 && /Needs/.test(r.j.error), 'N cannot run without the skill levels');
+    await req('api/state', { token: E1.token, method: 'PUT', body: { state: St({ lead: 55, charm: 52, dance: 45 }) } });
+    await req('api/state', { token: E2.token, method: 'PUT', body: { state: St({ lead: 31, charm: 30 }) } });
+    r = await req(`api/elections/${srcp.id}/run`, { token: E1.token, body: { slogan: 'x' } }); ok(r.s === 400 && /200 level/.test(r.j.error), 'N 100 level cannot run for SRC President', r.j.error);
+    r = await req(`api/elections/${pres.id}/run`, { token: E1.token, body: { slogan: 'Call me on 08031234567 for a better CSC' } }); ok(r.s === 200, 'P a qualified player runs for department President', JSON.stringify(r.j));
+    r = await req(`api/elections/${pres.id}/run`, { token: E1.token, body: { slogan: 'again' } }); ok(r.s === 400 && /already running/.test(r.j.error), 'N cannot run twice for the same post');
+    r = await req(`api/elections/${soc.id}/run`, { token: E1.token, body: { slogan: 'x' } }); ok(r.s === 400 && /another post/.test(r.j.error), 'N cannot run for two posts at once');
+    r = await req(`api/elections/${pres.id}/run`, { token: E2.token, body: { slogan: 'Vote Ola' } }); ok(r.s === 200, 'P a second candidate joins the race');
+    r = await req(`api/elections/${pres.id}/run`, { token: SE.token, body: { slogan: 'x' } }); ok(r.s === 403, 'N another department cannot run in CSC excos', String(r.s));
+    await req('api/state', { token: E3.token, method: 'PUT', body: { state: St({ lead: 90, charm: 90, sdc: { due: 3, why: ['x'] } }) } });
+    r = await req('api/elections', { token: E3.token }); ok(/SDC/.test(r.j.elections.find(e => e.pos === 'dept_pres').block), 'N a player with an open SDC case cannot run');
+    r = await req('api/elections', { token: E3.token }); const view = r.j.elections.find(e => e.id === pres.id);
+    ok(view.cands.length === 2 && view.cands.every(c => c.votes === undefined), 'P vote counts are secret while voting is open');
+    ok(view.cands.some(c => /\[number hidden\]/.test(c.slogan)), 'P phone numbers are hidden in slogans');
+    r = await req(`api/elections/${pres.id}/vote`, { token: E3.token, body: { cand: 999999 } }); ok(r.s === 400, 'N vote for someone who is not a candidate');
+    r = await req(`api/elections/${pres.id}/vote`, { token: SE.token, body: { cand: E1.id } }); ok(r.s === 403, 'N another department cannot vote in CSC excos');
+    r = await req(`api/elections/${pres.id}/vote`, { token: E3.token, body: { cand: E1.id } }); ok(r.s === 200, 'P vote for a candidate');
+    r = await req(`api/elections/${pres.id}/vote`, { token: E3.token, body: { cand: E2.id } }); ok(r.s === 400 && /already voted/.test(r.j.error), 'N one vote per player per election');
+    r = await req(`api/elections/${pres.id}/vote`, { token: A.token, body: { cand: E1.id } }); ok(r.s === 200, 'P another student votes');
+    r = await req(`api/elections/${pres.id}/vote`, { token: E2.token, body: { cand: E2.id } }); ok(r.s === 200, 'P a candidate can vote for themselves');
+    r = await req('api/elections/abc/vote', { token: E3.token, body: { cand: E1.id } }); ok(r.s === 404, 'N election "abc" gives 404');
+    r = await req(`api/elections/${pres.id}/vote`, { body: { cand: E1.id } }); ok(r.s === 401, 'N voting needs a login');
+    const w1 = await sock(E1.token); await w1.wait(m => m.t === 'hello');
+    r = await req('api/admin/elections', { headers: ah }); const ae = r.j.elections?.find(e => e.id === pres.id); ok(ae && ae.cands.find(c => c.uid === E1.id)?.votes === 2, 'P admin sees the live count', JSON.stringify(ae));
+    r = await req(`api/admin/elections/${pres.id}/dq`, { headers: ah, body: { uid: 999999 } }); ok(r.s === 404, 'N disqualify a missing candidate');
+    r = await req(`api/admin/elections/${pres.id}/dq`, { headers: ah, body: { uid: E1.id } }); ok(r.s === 200, 'P admin disqualifies a candidate');
+    r = await req(`api/elections/${pres.id}/vote`, { token: B.token, body: { cand: E1.id } }); ok(r.s === 400, 'N cannot vote for a disqualified candidate');
+    r = await req(`api/admin/elections/${pres.id}/dq`, { headers: ah, body: { uid: E1.id, on: false } }); ok(r.s === 200, 'P admin reinstates a candidate');
+    r = await req(`api/admin/elections/${pres.id}/end`, { headers: ah, body: {} }); ok(r.s === 200, 'P admin ends the election and counts');
+    ok(!!(await w1.wait(m => m.t === 'notice' && m.kind === 'elected' && m.title === 'CSC President')), 'P the winner is told live');
+    r = await req(`api/elections/${pres.id}/vote`, { token: B.token, body: { cand: E1.id } }); ok(r.s === 400 && /over/.test(r.j.error), 'N cannot vote after the election ends');
+    r = await req(`api/user/${E1.id}`, { token: A.token }); ok(r.j.user?.title === 'CSC President', 'P the winner\'s title shows on their profile', JSON.stringify(r.j.user));
+    r = await req('api/elections', { token: A.token }); ok(r.j.holders?.some(h => h.uid === E1.id && h.title === 'CSC President') && r.j.elections.find(e => e.pos === 'dept_pres').id !== pres.id, 'P a new election starts and the winner is listed in office');
+    r = await req(`api/admin/elections/${pres.id}/end`, { headers: ah, body: {} }); ok(r.s === 400, 'N ending an election twice');
+    r = await req(`api/admin/elections/${pres.id}/cancel`, { headers: ah, body: {} }); ok(r.s === 200, 'P admin cancels a result');
+    r = await req(`api/user/${E1.id}`, { token: A.token }); ok(!r.j.user?.title, 'P cancelling removes the title');
+    r = await req(`api/admin/elections/${pres.id}/zap`, { headers: ah, body: {} }); ok(r.s === 404, 'N unknown admin election action');
+    r = await req(`api/admin/elections/${pres.id}/end`, { body: {} }); ok(r.s === 403, 'N admin election actions need the key');
+    w1.close();
+  }
+
+  // ---------- doing things together (WebSocket) ----------
+  {
+    const P1 = await user({ name: 'Baller One', gender: 'M', hall: 'RH' }), P2 = await user({ name: 'Baller Two', gender: 'M', hall: 'RH' }), P3 = await user({ name: 'Far Away', gender: 'M', hall: 'RH' });
+    const s1 = await sock(P1.token), s2 = await sock(P2.token), s3 = await sock(P3.token);
+    await Promise.all([s1, s2, s3].map(s => s.wait(m => m.t === 'hello')));
+    s1.send({ t: 'join', scene: 'campus', x: -14, z: 96 }); s2.send({ t: 'join', scene: 'campus', x: -12, z: 97 }); s3.send({ t: 'join', scene: 'campus', x: 60, z: 0 });
+    await s3.wait(m => m.t === 'scene'); await sleep(150);
+    s1.send({ t: 'inv', to: P3.id, act: 'ball', game: 'basketball' }); ok(!!(await s1.wait(m => m.t === 'notice' && /Get closer/.test(m.text))), 'N cannot invite someone far away');
+    s1.send({ t: 'inv', to: P2.id, act: 'fight' }); await sleep(200); ok(!s2.got.some(m => m.t === 'inv'), 'N unknown activities are ignored');
+    s2.send({ t: 'invOk', from: P1.id }); ok(!!(await s2.wait(m => m.t === 'notice' && /expired/.test(m.text))), 'N accepting an invite that was never sent');
+    s1.send({ t: 'inv', to: P2.id, act: 'ball', game: 'basketball' });
+    const inv = await s2.wait(m => m.t === 'inv'); ok(inv && inv.from === P1.id && inv.act === 'ball' && inv.game === 'basketball', 'P invite a nearby player to basketball', JSON.stringify(inv));
+    s2.send({ t: 'invOk', from: P1.id });
+    const ss1 = await s1.wait(m => m.t === 'sess'), ss2 = await s2.wait(m => m.t === 'sess');
+    ok(ss1 && ss2 && ss1.s.players.length === 2 && ss1.s.players[0].team !== ss1.s.players[1].team, 'P both players join the game on opposite teams', JSON.stringify(ss1));
+    ok(!!(await s1.wait(m => m.t === 'sessTick', 3000)), 'P the server runs the game (ball and score updates)');
+    s3.send({ t: 'inv', to: P1.id, act: 'dance' }); ok(!!(await s3.wait(m => m.t === 'notice' && /closer|busy/.test(m.text))), 'N cannot pull a busy player into something else');
+    const end = await s2.wait(m => m.t === 'sessEnd', 5000); ok(end && end.full === true && end.why === 'done', 'P the game ends on time with a full result', JSON.stringify(end));
+    s1.send({ t: 'inv', to: P2.id, act: 'dance' }); await s2.wait(m => m.t === 'inv' && m.act === 'dance'); s2.send({ t: 'invOk', from: P1.id }); await s1.wait(m => m.t === 'sess' && m.s.act === 'dance');
+    s1.send({ t: 'sessLeave' }); const left = await s2.wait(m => m.t === 'sessEnd' && m.act === 'dance'); ok(left && left.full === false, 'P when one player leaves, the other is told and it ends early', JSON.stringify(left));
+    s1.send({ t: 'inv', to: P2.id, act: 'gist' }); await s2.wait(m => m.t === 'inv' && m.act === 'gist'); s2.send({ t: 'invNo', from: P1.id });
+    ok(!!(await s1.wait(m => m.t === 'notice' && /said not now/.test(m.text))), 'P declining an invite tells the sender');
+    s1.send({ t: 'join', scene: `room:RH:${P1.room}`, x: 0, z: 0 }); await sleep(150);
+    s1.send({ t: 'inv', to: P2.id, act: 'ball' }); ok(!!(await s1.wait(m => m.t === 'notice' && /closer|Sports Field/.test(m.text))), 'N ball games only outdoors / together in the same place');
+    [s1, s2, s3].forEach(s => s.close());
+  }
+
   // ---------- static files ----------
   r = await fetch(BASE + 'server/server.js'); ok(r.status === 404, 'N server code is not downloadable');
   r = await fetch(BASE + 'admin.html'); ok(r.status === 200, 'P admin page is served');
 
   r = await req('api/health'); ok(r.s === 200 && exited === null, 'P server is still running at the end');
   {
-    const P2 = PORT + 1, env2 = { ...env, PORT: String(P2), DATA_FILE: DATA + '.2' }; delete env2.TRANSFER_MIN_AGE_HOURS; delete env2.DATABASE_URL;
+    const P2 = PORT + 1, env2 = { ...env, PORT: String(P2), DATA_FILE: DATA + '.2' }; delete env2.TRANSFER_MIN_AGE_HOURS; delete env2.VOTE_MIN_AGE_HOURS; delete env2.DATABASE_URL;
     const s2 = spawn(process.execPath, [path.join(ROOT, 'server', 'server.js')], { env: env2, stdio: 'ignore' });
     for (let i = 0; i < 60; i++) { try { if ((await fetch(`http://localhost:${P2}/api/health`)).ok) break; } catch { } await sleep(150); }
     const b2 = `http://localhost:${P2}/`, rq = async (p, o = {}) => { const x = await fetch(b2 + p, { method: o.body ? 'POST' : 'GET', headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': freshIp(), ...(o.token ? { Authorization: 'Bearer ' + o.token } : {}) }, body: o.body ? JSON.stringify(o.body) : undefined }); return { s: x.status, j: await x.json().catch(() => ({})) }; };
@@ -297,6 +407,9 @@ async function main() {
     await rq('api/friend', { token: u1.token, body: { to: u2.user.id } }); await rq('api/friend', { token: u2.token, body: { to: u1.user.id } });
     const t = await rq('api/transfer', { token: u1.token, body: { to: u2.user.id, amount: 1000 } });
     ok(t.s === 400 && /New accounts can send money after 24 hours/.test(t.j.error), 'N a brand-new account cannot send money in its first 24 hours (default setting)', JSON.stringify(t.j));
+    const el = (await rq('api/elections', { token: u1.token })).j.elections; const cand = el.find(e => e.pos === 'dept_sport');
+    const v = await rq(`api/elections/${cand.id}/vote`, { token: u1.token, body: { cand: 1 } });
+    ok(v.s === 400 && /New accounts can vote 24 hours/.test(v.j.error), 'N a brand-new account cannot vote in its first 24 hours (default setting)', JSON.stringify(v.j));
     s2.kill(); try { fs.unlinkSync(DATA + '.2'); } catch { }
   }
   [wa, wb, wm1, wm2, wc].forEach(s => s.close());

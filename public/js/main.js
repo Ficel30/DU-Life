@@ -7,6 +7,7 @@ import { createAvatar } from './avatar.js';
 import { createSim, freshState, STARTS, PALS, naira, DAYS, SEMS, clock, cls, clamp } from './sim.js';
 import { createNet } from './net.js';
 import { createPad } from './pad.js';
+import { match, setServerTime } from './matches.js';
 
 // Initialize Vercel Web Analytics
 inject();
@@ -82,7 +83,7 @@ function screen(h, side = false) { const s = $('#screen'); s.innerHTML = h; s.hi
 function hideScreen() { $('#screen').hidden = true; }
 const fade = (on) => new Promise(r => { $('#fade').classList.toggle('on', on); setTimeout(r, 260); });
 function pops(d) {
-  if (!d) return; const L = { know: 'Knowledge', energy: 'Energy', food: 'Food', vibes: 'Vibes', spirit: 'Spirit', hygiene: 'Hygiene', clothes: 'Clean clothes', rep: 'Rep', code: 'Tech', hustle: 'Hustle', disc: 'Discipline', fyp: 'Project' };
+  if (!d) return; const L = { know: 'Knowledge', energy: 'Energy', food: 'Food', vibes: 'Vibes', spirit: 'Spirit', hygiene: 'Hygiene', clothes: 'Clean clothes', rep: 'Rep', code: 'Tech', hustle: 'Hustle', disc: 'Discipline', fyp: 'Project', dance: 'Dancing', charm: 'Charisma', sport: 'Sports', lead: 'Leadership' };
   const ch = Object.entries(d).map(([k, v]) => `<i class="${v > 0 ? 'p' : 'm'}">${k === 'money' ? (v > 0 ? '+' : '−') + naira(Math.abs(v)) : (v > 0 ? '+' : '−') + Math.round(Math.abs(v)) + ' ' + L[k]}</i>`);
   if (!ch.length) return; const p = document.createElement('div'); p.className = 'pop'; p.innerHTML = ch.join(''); const b = $('#pops'); b.appendChild(p); while (b.children.length > 3) b.firstChild.remove(); setTimeout(() => p.remove(), 2900);
 }
@@ -98,7 +99,7 @@ function makePlayer() {
 }
 function tagFor(p) {
   const fr = social?.friends?.some(f => f.id === p.id), partner = social?.partner?.id === p.id;
-  return [p.name, partner ? '♥ Your partner' : `${p.level || ''}L · ${DEPTS[p.dept]?.n || ''}`, partner ? '#ff7aa8' : fr ? '#8fe3a0' : '#ffc22e'];
+  return [p.name, partner ? '♥ Your partner' : p.title ? '★ ' + p.title : `${p.level || ''}L · ${DEPTS[p.dept]?.n || ''}`, partner ? '#ff7aa8' : p.title ? '#ffd45a' : fr ? '#8fe3a0' : '#ffc22e'];
 }
 function addRemote(p) {
   removeRemote(p.id);
@@ -134,6 +135,7 @@ const LOCOF = { chapel: 'chapel', admin: 'admin', library: 'library', lecture: '
 function disposeInterior() { if (!inter) return; scene.remove(inter.group); inter.group.traverse(o => { if (o.geometry) o.geometry.dispose(); }); inter = null; for (const n of roomNpcs) n.av.dispose(); roomNpcs = []; }
 async function goScene(id, opt = {}) {
   if (!opt.instant) await fade(true);
+  if (tog) { net.send({ t: 'sessLeave' }); endTog({ why: 'you left the area', full: false }); }
   clearRemotes(); disposeInterior(); path = null;
   sceneId = id; const parts = id.split(':');
   if (id === 'campus') {
@@ -150,7 +152,7 @@ async function goScene(id, opt = {}) {
     inter = buildInterior(kind, o); scene.add(inter.group);
     colliders = inter.colliders; bounds = inter.bounds;
     const sp = inter.spawn; playerPos.set(opt.at?.x ?? sp.x, 0, opt.at?.z ?? sp.z); playerRy = opt.at?.ry ?? sp.ry;
-    cam.tDist = kind === 'chapel' ? 15 : kind === 'room' ? 8.5 : 11.5; cam.tPitch = 0.82; cam.tYaw = 0;
+    cam.tDist = kind === 'chapel' ? 15 : kind === 'room' ? 12 : 11.5; cam.tPitch = 0.82; cam.tYaw = 0;
     S.loc = LOCOF[kind]; S.bld = curBld?.id || null;
     if (kind === 'room' && offline) spawnRoomNpcs(); else spawnExtras(kind);
   }
@@ -172,7 +174,7 @@ function spawnRoomNpcs() {
     const av = createAvatar({ g: acct.gender, skin: (i * 2 + 1) % 5, hair: i + 1, top: TOPS[i + 2], outfit: 'casual' });
     const spot = inter.hot.find(h => h.id === 'bed' + (i + 1));
     const night = S.hour >= 21 || S.hour < 6.5;
-    if (night) { av.root.position.set(spot.x, spot.y, spot.z); av.setAnim('sleep'); } else { av.root.position.set(i ? 1.6 : -1.6, 0, 0.8); av.root.rotation.y = i ? -2.2 : 2.2; av.setAnim(i ? 'idle' : 'dance'); }
+    if (night) { av.root.position.set(spot.x, spot.y, spot.z); av.setAnim('sleep'); } else { av.root.position.set(i ? 2.2 : -0.9, 0, 1.6); av.root.rotation.y = i ? -2.2 : 2.2; av.setAnim(i ? 'idle' : 'dance'); }
     av.setTag(n, 'Roommate', '#8fe3a0'); inter.group.add(av.root); roomNpcs.push({ av });
   });
 }
@@ -227,6 +229,69 @@ const ZSPOTS = (() => { const sp = ZONES.find(z => z.id === 'sports'), ct = ZONE
   court: { id: 'court', x: ct.x, z: ct.z, ry: 0 }, hoop: { id: 'hoop', x: ct.x, z: ct.z + 8, ry: 0 },
   bench: { id: 'bench', x: ct.x + 9.4, z: ct.z, y: 0.04, ry: -Math.PI / 2, pose: 'sit', out: { x: ct.x + 8.4, z: ct.z + 2 } }
 }; })();
+/* ---- live inter-department matches: players, ball and a scoreboard at each venue ---- */
+const KIT = ['#2f6fde', '#d2552d', '#3f9b52', '#7b4fd6', '#e0a800', '#ef5d8c', '#1fa2a8', '#a85f00', '#222a35', '#c9c9c9'];
+const kitOf = code => KIT[[...code].reduce((a, c) => a * 31 + c.charCodeAt(0), 7) % KIT.length];
+const VENUE = (() => { const sp = ZONES.find(z => z.id === 'sports'), ct = ZONES.find(z => z.id === 'court'); return {
+  football: { cx: sp.x, cz: sp.z, hw: sp.w / 2 - 3, hd: sp.d / 2 - 3, n: 4, ax: 'x', board: [sp.x - 12, 8.2, sp.z - sp.d / 2 - 6.5, 0, 9, 2.25] },
+  basketball: { cx: ct.x, cz: ct.z, hw: 5.5, hd: 11.5, n: 3, ax: 'z', board: [ct.x, 5.6, ct.z - 15.2, 0, 6.4, 1.6] } }; })();
+const MV = {};
+function scoreBoard(k) {
+  if (MV[k]?.board) return MV[k];
+  const v = VENUE[k], cv = document.createElement('canvas'); cv.width = 512; cv.height = 128; const tex = new THREE.CanvasTexture(cv); tex.colorSpace = THREE.SRGBColorSpace;
+  const [x, y, z, ry, w, h] = v.board, m = new THREE.Mesh(new THREE.PlaneGeometry(w, h), new THREE.MeshBasicMaterial({ map: tex }));
+  m.position.set(x, y, z); m.rotation.y = ry; outdoor.add(m);
+  const post = new THREE.Mesh(new THREE.BoxGeometry(0.25, y - h / 2, 0.25), new THREE.MeshStandardMaterial({ color: '#3b3f46' })); post.position.set(x, (y - h / 2) / 2, z); outdoor.add(post);
+  MV[k] = { board: m, cv, tex, key: '', men: [], ball: null, last: null };
+  return MV[k];
+}
+function drawBoard(st, m) {
+  const key = m.live ? `${m.a}${m.score}${m.clock}` : `${m.a}${m.b}${m.soon}`; if (key === st.key) return; st.key = key;
+  const g = st.cv.getContext('2d'); g.fillStyle = '#10261c'; g.fillRect(0, 0, 512, 128); g.strokeStyle = '#ffc22e'; g.lineWidth = 6; g.strokeRect(3, 3, 506, 122);
+  g.textAlign = 'center'; g.fillStyle = m.live ? '#ff5a4e' : '#9fd4b0'; g.font = '800 26px Nunito, sans-serif'; g.fillText(m.live ? `LIVE · ${m.clock}` : `NEXT MATCH · ${m.soon.toUpperCase()}`, 256, 38);
+  g.font = '900 52px Nunito, sans-serif'; g.fillStyle = '#fff'; g.fillText(m.live ? `${m.a}  ${m.score[0]} – ${m.score[1]}  ${m.b}` : `${m.a}  vs  ${m.b}`, 256, 104);
+  st.tex.needsUpdate = true;
+}
+function matchMen(k, st, m) {
+  const v = VENUE[k];
+  for (let t = 0; t < 2; t++) for (let i = 0; i < v.n; i++) {
+    const av = createAvatar({ g: k === 'basketball' && i === 1 ? 'F' : 'M', skin: (i * 2 + t) % 5, hair: (i + t * 2) % 5, top: kitOf(t ? m.b : m.a), outfit: 'casual' });
+    const d = [0.7, 0.4, 0.12, 0.25][i] ?? 0.3, lat = (i - (v.n - 1) / 2) * (v.ax === 'x' ? v.hd : v.hw) * 0.55;
+    const home = v.ax === 'x' ? { x: v.cx + (t ? 1 : -1) * v.hw * d, z: v.cz + lat } : { x: v.cx + lat, z: v.cz + (t ? 1 : -1) * v.hd * d };
+    av.root.position.set(home.x, 0, home.z); outdoor.add(av.root); st.men.push({ av, t, home });
+  }
+  st.ball = new THREE.Mesh(new THREE.SphereGeometry(0.16, 12, 8), new THREE.MeshStandardMaterial({ color: k === 'football' ? '#f4f4f4' : '#e8762b' })); st.ball.position.set(v.cx, 0.16, v.cz); outdoor.add(st.ball);
+  st.btx = v.cx; st.btz = v.cz; st.bt = 0;
+}
+function clearMen(st) { for (const x of st.men) { outdoor.remove(x.av.root); x.av.dispose(); } st.men = []; if (st.ball) { outdoor.remove(st.ball); st.ball = null; } }
+let matchT = 0;
+function updateMatches(dt, now) {
+  for (const k of ['football', 'basketball']) {
+    const v = VENUE[k], st = scoreBoard(k), near = Math.hypot(playerPos.x - v.cx, playerPos.z - v.cz) < 110;
+    if (now - matchT > 400) { const m = match(k); st.m = m; drawBoard(st, m);
+      const sc = m.live ? m.score.join('-') : null;
+      if (m.live && near && st.last != null && sc !== st.last) { if (k === 'football') { const tm = m.score[0] > +st.last.split('-')[0] ? m.a : m.b; toast(`GOAL for ${tm}! ${m.a} ${m.score[0]} – ${m.score[1]} ${m.b}`, 'good'); st.btx = v.cx + (tm === m.a ? 1 : -1) * (v.hw + 1); st.btz = v.cz; st.bt = now + 1800; } }
+      if (!m.live && st.last != null && st.m0?.live && near) toast(`Full time: ${st.m0.a} ${st.m0.score[0]} – ${st.m0.score[1]} ${st.m0.b}`);
+      if (st.m0 && st.m0.live !== m.live && near) refresh(); // the Watch action appears or goes away
+      st.last = sc; st.m0 = m;
+    }
+    const m = st.m; if (!m) continue;
+    if (m.live && near && !st.men.length) matchMen(k, st, m);
+    if ((!m.live || !near) && st.men.length) clearMen(st);
+    if (!st.men.length) continue;
+    // the ball goes somewhere new every couple of seconds; the nearest player on each side chases it
+    if (now > st.bt) { st.bt = now + 1500 + Math.random() * 1400; st.btx = v.cx + (Math.random() * 2 - 1) * v.hw * 0.9; st.btz = v.cz + (Math.random() * 2 - 1) * v.hd * 0.9; }
+    const b = st.ball.position, bs = Math.min(1, dt * 1.6); b.x += (st.btx - b.x) * bs; b.z += (st.btz - b.z) * bs; b.y = k === 'basketball' ? 0.16 + Math.abs(Math.sin(now / 160)) * 0.7 : 0.16;
+    const chase = [0, 1].map(t => { let best = null, bd = 1e9; for (const x of st.men) if (x.t === t) { const d = Math.hypot(x.av.root.position.x - b.x, x.av.root.position.z - b.z); if (d < bd) { bd = d; best = x; } } return best; });
+    for (const x of st.men) {
+      const p = x.av.root.position, tx = chase.includes(x) ? b.x - (x.t ? -0.5 : 0.5) : x.home.x * 0.65 + b.x * 0.35, tz = chase.includes(x) ? b.z : x.home.z * 0.65 + b.z * 0.35;
+      const dx = tx - p.x, dz = tz - p.z, d = Math.hypot(dx, dz), sp = d > 0.3 ? Math.min(5.5, d * 3) : 0;
+      if (sp) { p.x += dx / d * sp * dt; p.z += dz / d * sp * dt; x.av.root.rotation.y = Math.atan2(dx, dz); } else x.av.root.rotation.y = Math.atan2(b.x - p.x, b.z - p.z);
+      x.av.setAnim(sp > 2.5 ? 'run' : sp ? 'walk' : 'idle'); x.av.update(dt, sp);
+    }
+  }
+  if (now - matchT > 400) matchT = now;
+}
 let actSpeed = 0; // leg speed for animations while an action moves you around (running, dribbling)
 function hotFor(a) {
   if (!a.spot) return null;
@@ -234,7 +299,7 @@ function hotFor(a) {
   const id = a.spot === 'bed' ? myBedSpot() : a.spot;
   return inter.hot.find(h => h.id === id) || inter.hot.find(h => h.id.startsWith(a.spot));
 }
-function waitArrive() { return new Promise(r => { const t0 = performance.now(); const chk = () => { if (!path || performance.now() - t0 > 6000) { path = null; r(); } else requestAnimationFrame(chk); }; chk(); }); }
+function waitArrive() { return new Promise(r => { const t0 = performance.now(); const chk = () => { if (!path || performance.now() - t0 > 15000) { path = null; r(); } else requestAnimationFrame(chk); }; chk(); }); }
 async function runAction(a) {
   if (busy || !$('#modal').hidden) return;
   const why = sim.reqOf(a); if (why) { toast(why); return; }
@@ -243,10 +308,9 @@ async function runAction(a) {
     const h = hotFor(a);
     if (h && a.id !== 'myroom') {
       // inside a room with a bathroom, go through its doorway instead of through the wall
-      const inn = inter?.inner, pts = [];
-      if (inn) { const nowIn = playerPos.x < inn.line, tgtIn = h.x < inn.line; if (nowIn !== tgtIn) for (const q of nowIn ? [inn.in, inn.out] : [inn.out, inn.in]) pts.push({ x: q.x, z: q.z, ghost: true }); }
-      pts.push({ x: h.x, z: h.z + (h.pose === 'sleep' ? 1.3 : 0), ghost: true });
-      path = pts; await waitArrive(); playerPos.set(h.x, h.y || 0, h.z); playerRy = h.ry;
+      const gx = h.x, gz = h.z + (h.pose === 'sleep' ? 1.3 : 0);
+      walkPath(gx, gz, true); path.push({ x: gx, z: gz, ghost: true }); // last short step onto the bed, chair or seat
+      await waitArrive(); playerPos.set(h.x, h.y || 0, h.z); playerRy = h.ry;
       if (h.camFront) { cam.tYaw = playerRy; cam.tPitch = 0.32; } // e.g. the stands: look at the player from the pitch, not through the roof
     }
     if (a.id === 'sleep') {
@@ -436,7 +500,10 @@ const hooks = {
   sendHome: () => { const id = `room:${acct.hall}:${acct.room}`; if (sceneId !== id) goScene(id, { instant: true }); const b = inter?.hot.find(h => h.id === myBedSpot()); if (b) { playerPos.set(b.x, 0, b.z + 1.3); } },
   transcript,
   results: (rows, gpa, next) => showResults(rows, gpa, next),
-  graduate: () => showGraduation()
+  graduate: () => showGraduation(),
+  match: k => match(k),
+  later: f => setTimeout(f, 80),
+  sdcDone: () => { if (!offline) { acct.sdc = ''; net.api('sdc/done', {}).catch(() => { }); } }
 };
 function setOutfit(o) { S.outfit = o; acct.look = { ...acct.look, outfit: o }; const p = playerPos.clone(); makePlayer(); playerPos.copy(p); if (!offline) net.api('look', { look: acct.look }, 'PUT').catch(() => { }); sim.note(`Changed into ${o} wear.`); }
 
@@ -528,7 +595,7 @@ function creatorScreen() {
 function lotteryScreen() {
   const s = STARTS[Math.floor(Math.random() * STARTS.length)];
   screen(`<div class="sheet"><h2 style="font-size:36px">Your starting luck</h2><p class="lead" style="margin:6px 0 0">Nobody chooses their background. This one is yours, ${esc(acct.name)}.</p>
-  <div class="lcard" id="lc" style="background:${s.col}"><span style="font-weight:800;font-size:14px;opacity:.9">Starting background</span><h2>${esc(s.name)}</h2><p>${esc(s.line)}</p><span class="money">Allowance ${naira(s.allow)}, twice a semester</span><p style="font-size:15px">${esc(s.note)}</p></div>
+  <div class="lcard" id="lc" style="background:${s.col}"><span style="font-weight:800;font-size:14px;opacity:.9">Starting background</span><h2>${esc(s.name)}</h2><p>${esc(s.line)}</p><span class="money">Allowance ${naira(s.allow)} every week</span><p style="font-size:15px">${esc(s.note)}</p></div>
   <div class="row"><button class="btn" id="lGo" type="button">Move into ${esc(HALLS.find(h => h.id === acct.hall).n)}, Room ${acct.room}</button></div></div>`);
   requestAnimationFrame(() => requestAnimationFrame(() => $('#lc').classList.add('flip')));
   $('#lGo').onclick = () => { const st = freshState(acct, s.id); startGame(st, true); };
@@ -555,7 +622,7 @@ function transcript() {
   modal({ k: 'Records office', t: 'Your transcript', h: rows ? `<div style="overflow-x:auto"><table class="res"><thead><tr><th>Semester</th><th class="n">GPA</th><th>Grades</th></tr></thead><tbody>${rows}</tbody></table></div><p><b>CGPA ${sim.cg()}</b> · ${cls(sim.cgNum())}</p>` : '<p>No results yet. Your first exams are in week 4.</p>' });
 }
 function copy(t) { const ok = () => toast('Copied. Paste it anywhere.', 'good'); try { navigator.clipboard.writeText(t).then(ok, () => modal({ t: 'Copy this', h: `<textarea readonly>${esc(t)}</textarea>` })); } catch { modal({ t: 'Copy this', h: `<textarea readonly>${esc(t)}</textarea>` }); } }
-const HOW = '<ul style="margin:0 0 14px;padding-left:20px;display:grid;gap:5px"><li>Move with WASD or the arrow keys (hold Shift to run), or tap the ground. On a tablet, use the joystick.</li><li>Drag to turn the camera, scroll or pinch to zoom. Walk up to a door and press E or tap Enter.</li><li>Inside, pick an action from the panel, or tap the white bubbles over things (your bed, the toilet, the stands) to see what you can do with them.</li><li>Keep clean: take your bath, use the toilet and wash your clothes in your room’s bathroom. If you smell, people keep their distance.</li><li>Keep Energy, Food, Vibes and Spirit up. Wear corporate to lectures and exams.</li><li>Attendance under 75% bars you from exams. The test is Friday of week 2; exams are week 4 at 9am.</li><li>Curfew is 10pm and chapel is Wednesday 10am and Sunday 8am. Phones are banned, but your DU Pad is allowed.</li><li>Open your Pad (P, or the yellow Pad button) for Messages, People, your DU Wallet, Buzz, Hustle, your Portal results and Settings.</li><li>Your allowance lands every Monday. Your DU Wallet gets a weekly credit you can send to friends or cash out. Open Hustle on your Pad for every way to make more money.</li><li>You can only enter your own hall. Men and women live in separate halls.</li><li>Tap other students to see their profile, add friends, message them, or (18+) ask them out.</li></ul>';
+const HOW = '<ul style="margin:0 0 14px;padding-left:20px;display:grid;gap:5px"><li>Move with WASD or the arrow keys (hold Shift to run), or tap the ground. On a tablet, use the joystick.</li><li>Drag to turn the camera, scroll or pinch to zoom. Walk up to a door and press E or tap Enter.</li><li>Inside, pick an action from the panel, or tap the white bubbles over things (your bed, the toilet, the stands) to see what you can do with them.</li><li>Keep clean: take your bath, use the toilet and wash your clothes in your room’s bathroom. If you smell, people keep their distance.</li><li>Keep Energy, Food, Vibes and Spirit up. Wear corporate to lectures and exams.</li><li>Attendance under 75% bars you from exams. The test is Friday of week 2; exams are week 4 at 9am.</li><li>Curfew is 10pm and chapel is Wednesday 10am and Sunday 8am. Phones are banned, but your DU Pad is allowed.</li><li>Open your Pad (P, or the yellow Pad button) for Messages, People, your DU Wallet, Buzz, Hustle, your Portal results and Settings.</li><li>Your allowance lands every Monday. Your DU Wallet gets a weekly credit you can send to friends or cash out. Open Hustle on your Pad for every way to make more money.</li><li>You can only enter your own hall. Men and women live in separate halls.</li><li>Tap other students to see their profile, add friends, message them, or (18+) ask them out. Standing close? Play football or basketball together, dance, gist or study together.</li><li>Skills (Hustle, Charisma, Dancing, Sports, Leadership, Tech) grow from 0 to 10 as you do related things. Check them in your Portal.</li><li>With the right skills you can run for SRC or your department’s excos in the Elections app. Every player gets one vote.</li><li>Inter-department matches are live all day: football on the hour, basketball at half past. Watch from the stands or the court bench.</li><li>Break rules too often and the Student Disciplinary Committee (SDC) will summon you to the Senate Building.</li></ul>';
 function menu() {
   modal({ k: 'Menu', t: 'Paused', ch: [{ l: 'Resume' }, { l: 'Open my Pad', f: () => pad.open() }, { l: 'How to play', f: () => modal({ k: 'Guide', t: 'How to play', h: HOW }) }, { l: 'Settings', f: () => pad.open('set') }, { l: offline ? 'Start a new life' : 'Log out', cls: 'red', f: logout }] });
 }
@@ -608,12 +675,21 @@ async function profile(id) {
       else if (dt) btns.push({ l: 'Waiting for their answer', f: () => { } });
       else if (meAdult) btns.push({ l: 'Ask out ♥', cls: 'pink', f: () => net.api('date', { to: id }).then(x => { toast(x.msg, 'love'); loadSocial(); }, e => toast(e.message, 'bad')) });
     }
+    const rm = remotes.get(id);
+    if (!offline && rm && Math.hypot(rm.x - playerPos.x, rm.z - playerPos.z) < 12) {
+      if (tog) { if (tog.s.players.length < 4 && !tog.s.players.some(p => p.id === id)) btns.push({ l: `Invite ${u.name} to join`, f: () => inviteTo(id, tog.s.act) }); }
+      else {
+        if (sceneId === 'campus' && (S.loc === 'sports' || S.loc === 'court')) btns.push({ l: S.loc === 'court' ? 'Play basketball together' : 'Play football together', f: () => inviteTo(id, 'ball') });
+        btns.push({ l: 'Dance together', f: () => inviteTo(id, 'dance') }, { l: 'Gist together', f: () => inviteTo(id, 'gist') });
+        if (sceneId.startsWith('room:') || sceneId === 'b:library') btns.push({ l: 'Study together', f: () => inviteTo(id, 'study') });
+      }
+    }
     btns.push({ l: 'Wave', f: () => { emote('wave'); } });
     btns.push({ l: 'Block', cls: 'red', f: () => net.api('block', { target: id }).then(() => { toast(`${u.name} is blocked.`); removeRemote(id); loadSocial(); }) });
     btns.push({ l: 'Report', cls: 'red', f: () => modal({ t: `Report ${u.name}`, h: '<textarea id="rpT" maxlength="300" placeholder="What happened?"></textarea>', ch: [{ l: 'Send report', cls: 'red', f: () => net.api('report', { target: id, reason: document.querySelector('#rpT')?.value || '' }).then(() => toast('Report sent. Thank you.', 'good')) }, { l: 'Cancel' }] }) });
     btns.push({ l: 'Close' });
     const hall = HALLS.find(h => h.id === u.hall);
-    modal({ k: r.online ? 'Online now' : 'Offline', t: u.name, x: `${u.level}L · ${DEPTS[u.dept]?.n || ''} · ${hall ? hall.n : ''}${u.mate ? ' · Your roommate' : ''}${dt?.status === 'accepted' ? ' · ♥ Your partner' : fr?.status === 'accepted' ? ' · Friend' : ''}`, ch: btns });
+    modal({ k: r.online ? 'Online now' : 'Offline', t: u.name, x: `${u.title ? '★ ' + u.title + ' · ' : ''}${u.level}L · ${DEPTS[u.dept]?.n || ''} · ${hall ? hall.n : ''}${u.mate ? ' · Your roommate' : ''}${dt?.status === 'accepted' ? ' · ♥ Your partner' : fr?.status === 'accepted' ? ' · Friend' : ''}`, ch: btns });
   } catch (e) { toast(e.message, 'bad'); }
 }
 const pad = createPad({
@@ -623,6 +699,7 @@ const pad = createPad({
   pals: () => PALS.map(p => ({ n: p.n, r: p.r, f: Math.round(S.pals[p.id]) })),
   changed: force => { refresh(); save(force); }, quality: () => quality,
   toggleQuality: () => { quality = quality === 'high' ? 'fast' : 'high'; try { localStorage.setItem(QKEY, quality); } catch { } applyQuality(); },
+  match: k => match(k), saveNow: () => offline ? Promise.resolve() : net.api('state', { state: S }, 'PUT'),
   how: () => modal({ k: 'Guide', t: 'How to play', h: HOW }), logout: () => logout(), walletStipend: () => WALLET_STIPEND,
   goTo: id => {
     const d = id === 'hall' ? campus.doors.find(x => x.hall === acct.hall) : campus.doors.find(x => x.id === id);
@@ -653,6 +730,72 @@ net.on('chat', m => { chatLine(m.name, m.text); if (m.id === acct?.id) player.sa
 net.on('emote', m => { const r = remotes.get(m.id); if (r) { r.emote = m.e; r.emoteT = 3; } });
 net.on('look', m => { const r = remotes.get(m.id); if (r) { r.d.look = m.look; addRemote({ ...r.d, x: r.x, z: r.z, ry: r.ry }); } });
 net.on('partner', () => loadSocial());
+net.on('title', m => { const r = remotes.get(m.id); if (r) { r.d.title = m.title; r.av.setTag(...tagFor(r.d)); } if (m.id === acct?.id) acct.title = m.title; });
+net.on('sdc', m => { if (!sim) return; acct.sdc = m.reason; if (!S.sdc) { sim.summon(['Reported to the SDC: ' + m.reason], m.reason); refresh(); save(true); } });
+/* ---- doing things together with other players ---- */
+const TOGL = { ball: g => g === 'basketball' ? 'play basketball' : 'play football', dance: () => 'dance', gist: () => 'gist', study: () => 'study together' };
+const TOGN = { ball: g => g === 'basketball' ? 'Basketball' : 'Football', dance: () => 'Dancing', gist: () => 'Gisting', study: () => 'Study session' };
+let tog = null, invFrom = null, invT = 0;
+function inviteTo(id, act) { if (busy && !tog) { toast('Finish what you are doing first.'); return; } net.send({ t: 'inv', to: id, act, game: act === 'ball' ? (tog?.s.game || (S.loc === 'court' ? 'basketball' : 'football')) : '' }); }
+net.on('inv', m => {
+  invFrom = m.from; $('#invT').textContent = `${m.name} wants to ${TOGL[m.act]?.(m.game) || m.act} with you.`; $('#invb').hidden = false;
+  clearTimeout(invT); invT = setTimeout(() => { $('#invb').hidden = true; invFrom = null; }, 30000);
+});
+$('#invOk').onclick = () => { if (invFrom == null) return; if (busy && !tog) { toast('Finish what you are doing first.'); return; } net.send({ t: 'invOk', from: invFrom }); $('#invb').hidden = true; invFrom = null; };
+$('#invNo').onclick = () => { if (invFrom != null) net.send({ t: 'invNo', from: invFrom }); $('#invb').hidden = true; invFrom = null; };
+$('#togX').onclick = () => { if (tog) net.send({ t: 'sessLeave' }); };
+net.on('sess', m => {
+  const s = m.s; if (!s.players.some(p => p.id === acct.id)) return;
+  if (!tog) {
+    // meet in the middle (or on the court / pitch for ball games)
+    let cx = playerPos.x, cz = playerPos.z;
+    if (s.act === 'ball') { const v = ZSPOTS[s.game === 'basketball' ? 'court' : 'pitch']; if (Math.hypot(v.x - cx, v.z - cz) < 45) { const busyPitch = s.game === 'football' && match('football')?.live; cx = v.x + (s.game === 'basketball' ? 0 : busyPitch ? -VENUE.football.hw + 4 : 8); cz = v.z + (busyPitch ? VENUE.football.hd - 3 : 0); } }
+    else { const o = s.players.map(p => remotes.get(p.id)).filter(Boolean); for (const r of o) { cx += r.x; cz += r.z; } cx /= o.length + 1; cz /= o.length + 1; }
+    path = null; busy = true; tog = { s, cx, cz, t0: performance.now(), ends: performance.now() + s.left };
+  } else { tog.s = s; tog.ends = performance.now() + s.left; }
+  togUi();
+});
+net.on('sessTick', m => {
+  if (!tog || tog.s.id !== m.id) return;
+  const before = tog.s.score.join('-'); tog.s.score = m.score; tog.s.holder = m.holder;
+  if (before !== m.score.join('-') && tog.s.game === 'football') { const who = tog.s.players.find(p => p.id === m.holder); toast(`${who?.id === acct.id ? 'You' : who?.name || 'Someone'} scored!`, 'good'); }
+  togUi();
+});
+net.on('sessEnd', m => endTog(m));
+net.on('close', () => { if (tog) endTog({ why: 'the connection dropped', full: false }); });
+function togUi() {
+  if (!tog) { $('#tog').hidden = true; return; }
+  const s = tog.s, myT = s.players.find(p => p.id === acct.id)?.team ?? 0, others = s.players.filter(p => p.id !== acct.id);
+  $('#togT').textContent = `${TOGN[s.act](s.game)} with ${others.map(p => p.name).join(', ')}`;
+  $('#togS').innerHTML = s.act === 'ball' ? `You ${s.score[myT]} – ${s.score[1 - myT]} Them` : '';
+  $('#togS').hidden = s.act !== 'ball';
+  $('#togP').textContent = `${Math.max(0, Math.ceil((tog.ends - performance.now()) / 1000))}s left${s.act === 'ball' ? (s.holder === acct.id ? ' · You have the ball' : ` · ${s.players.find(p => p.id === s.holder)?.name || ''} has the ball`) : ''}`;
+  $('#tog').hidden = false;
+}
+function endTog(m) {
+  if (!tog) return; const s = tog.s; tog = null; busy = false; actSpeed = 0; setAnim('idle'); $('#tog').hidden = true;
+  const myT = s.players.find(p => p.id === acct.id)?.team ?? 0, sc = m.score || s.score;
+  const res = s.act !== 'ball' ? '' : sc[myT] > sc[1 - myT] ? 'win' : sc[myT] < sc[1 - myT] ? 'lose' : 'draw';
+  if (m.full) {
+    const d = sim.together(s.act, res); pops(d); sim.award('team');
+    toast(s.act === 'ball' ? (res === 'win' ? `You won ${sc[myT]}–${sc[1 - myT]}!` : res === 'lose' ? `You lost ${sc[myT]}–${sc[1 - myT]}. Good game.` : `A ${sc[0]}–${sc[1]} draw.`) : `${TOGN[s.act](s.game)} done. Good times.`, res === 'lose' ? '' : 'good');
+  } else toast(`${TOGN[s.act](s.game)} ended early: ${m.why}.`);
+  refresh(); save();
+}
+function updateTog(dt) {
+  if (!tog) return; const s = tog.s, i = Math.max(0, s.players.findIndex(p => p.id === acct.id)), n = s.players.length, t = (performance.now() - tog.t0) / 1000;
+  if (s.act === 'ball') {
+    const R = s.game === 'basketball' ? 3.6 : 5.5, th = t * (s.game === 'basketball' ? 0.9 : 0.6) + i * Math.PI * 2 / n, rr = R * Math.min(1, t / 1.2) * (0.8 + 0.2 * Math.sin(t * 1.7 + i));
+    const tx = tog.cx + rr * Math.sin(th), tz = tog.cz + rr * Math.cos(th), dx = tx - playerPos.x, dz = tz - playerPos.z;
+    playerPos.x += dx * Math.min(1, dt * 4); playerPos.z += dz * Math.min(1, dt * 4); playerRy = Math.atan2(Math.cos(th), -Math.sin(th));
+    actSpeed = 6; const a = s.holder === acct.id ? (s.game === 'basketball' ? 'dribble' : 'kick') : 'run'; if (curAnim !== a) setAnim(a);
+  } else {
+    const a = Math.PI * 2 * i / n, tx = tog.cx + Math.sin(a) * 1.1, tz = tog.cz + Math.cos(a) * 1.1; playerPos.x += (tx - playerPos.x) * Math.min(1, dt * 3); playerPos.z += (tz - playerPos.z) * Math.min(1, dt * 3);
+    playerRy = Math.atan2(tog.cx - playerPos.x, tog.cz - playerPos.z); actSpeed = 0;
+    const an = s.act === 'dance' ? 'dance' : s.act === 'study' ? 'study' : (Math.floor(t / 2.5) % 3 === 1 ? 'wave' : 'idle'); if (curAnim !== an) setAnim(an);
+  }
+  if (performance.now() - (tog.ui || 0) > 500) { tog.ui = performance.now(); togUi(); }
+}
 net.on('dm', m => pad.onDm(m));
 net.on('post', () => pad.onPost());
 net.on('money', () => claimMoney());
@@ -664,15 +807,16 @@ net.on('notice', m => {
   if (m.kind === 'dateOk') toast(`${n} said yes! You are now a couple.`, 'love');
   if (m.kind === 'dateEnd') toast(`${n} ended the relationship.`, 'bad');
   if (m.kind === 'text') toast(m.text);
+  if (m.kind === 'elected' && sim) { acct.title = m.title; S.rep += 10; S.lead += 3; sim.award('office'); modal({ k: 'Election result', t: 'You won!', x: m.text + ' Your title now shows on your name tag.' }); refresh(); save(true); }
   loadSocial().then(() => pad.refreshPeople());
 });
 net.on('hello', m => chatLine('', `Connected. ${m.online} student${m.online === 1 ? '' : 's'} online.`, true));
 let kickedShown = false;
 function kicked(c) {
   if (kickedShown) return; kickedShown = true; playing = false;
-  const T = { 4002: ['Opened somewhere else', 'Your account was opened in another tab or device. Only one can play at a time.'], 4003: ['Account banned', 'This account has been banned for breaking the rules. If you think this is a mistake, contact the game admin.'], 401: ['Please log in again', 'Your login has expired. Log in again to keep playing. Your progress up to your last save is safe.'] };
+  const T = { 4002: ['Opened somewhere else', 'Your account was opened in another tab or device. Only one can play at a time.'], 4003: ['Account banned', 'This account has been banned for breaking the rules. If you think this is a mistake, contact the game admin.'], 4004: ['Account deleted', 'This account was deleted by the game admin. You can register a new account any time.'], 401: ['Please log in again', 'Your login has expired. Log in again to keep playing. Your progress up to your last save is safe.'] };
   const [t, x] = T[c] || T[401];
-  if (c === 4003 || c === 403) net.setToken(null);
+  if (c === 4003 || c === 4004 || c === 403) net.setToken(null);
   modal({ k: 'DU Life', t: c === 403 ? T[4003][0] : t, x: c === 403 ? T[4003][1] : x, ch: [{ l: c === 4002 ? 'Play here instead' : 'OK', f: () => location.reload() }] });
 }
 net.on('kicked', kicked);
@@ -713,7 +857,7 @@ canvas.addEventListener('pointerup', e => {
   if (hits.length) { const id = hits[0].object.userData.pid; if (id) { profile(id); return; } }
   const hn = ray.intersectObjects(npcs.map(n => n.av.root).concat(roomNpcs.map(n => n.av.root)), true);
   if (hn.length) { toast(offline ? 'Computer-controlled character. Real players appear in the online version.' : 'Computer-controlled character.'); return; }
-  const pt = new THREE.Vector3(); if (ray.ray.intersectPlane(groundPlane, pt)) walkTo(pt.x, pt.z, false);
+  const pt = new THREE.Vector3(); if (ray.ray.intersectPlane(groundPlane, pt)) walkPath(pt.x, pt.z, false);
 });
 canvas.addEventListener('wheel', e => { e.preventDefault(); cam.tDist = clamp(cam.tDist * (1 + Math.sign(e.deltaY) * 0.1), 4, 45); }, { passive: false });
 if (touch) {
@@ -726,7 +870,61 @@ if (touch) {
 }
 
 /* ================= physics helpers ================= */
+/* ---- pathfinding: walk around furniture and walls instead of through them ---- */
+function findPath(sx, sz, tx, tz) {
+  const cell = inter ? 0.25 : 0.5, R = 0.42, pad = inter ? 0 : 14;
+  const minX = Math.max(bounds.minX, Math.min(sx, tx) - pad), maxX = Math.min(bounds.maxX, Math.max(sx, tx) + pad);
+  const minZ = Math.max(bounds.minZ, Math.min(sz, tz) - pad), maxZ = Math.min(bounds.maxZ, Math.max(sz, tz) + pad);
+  const W = Math.floor((maxX - minX) / cell) + 1, H = Math.floor((maxZ - minZ) / cell) + 1;
+  if (W < 2 || H < 2 || W * H > 60000) return null;
+  const bl = new Uint8Array(W * H);
+  for (const c of colliders) {
+    const i0 = Math.max(0, Math.floor((c.minX - R - minX) / cell)), i1 = Math.min(W - 1, Math.ceil((c.maxX + R - minX) / cell));
+    const j0 = Math.max(0, Math.floor((c.minZ - R - minZ) / cell)), j1 = Math.min(H - 1, Math.ceil((c.maxZ + R - minZ) / cell));
+    for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) { const x = minX + i * cell, z = minZ + j * cell; if (x > c.minX - R && x < c.maxX + R && z > c.minZ - R && z < c.maxZ + R) bl[j * W + i] = 1; }
+  }
+  const toC = (x, z) => [clamp(Math.round((x - minX) / cell), 0, W - 1), clamp(Math.round((z - minZ) / cell), 0, H - 1)];
+  const free = ([i, j]) => { if (!bl[j * W + i]) return [i, j]; for (let r = 1; r < 16; r++) for (let dj = -r; dj <= r; dj++) for (let di = -r; di <= r; di++) { if (Math.max(Math.abs(di), Math.abs(dj)) !== r) continue; const a = i + di, b = j + dj; if (a >= 0 && b >= 0 && a < W && b < H && !bl[b * W + a]) return [a, b]; } return null; };
+  const s0 = free(toC(sx, sz)), g0 = free(toC(tx, tz)); if (!s0 || !g0) return null;
+  const sI = s0[1] * W + s0[0], gI = g0[1] * W + g0[0];
+  const gs = new Float32Array(W * H).fill(Infinity), from = new Int32Array(W * H).fill(-1), done = new Uint8Array(W * H);
+  const heap = []; const push = (k, f) => { heap.push([f, k]); let n = heap.length - 1; while (n > 0) { const p2 = (n - 1) >> 1; if (heap[p2][0] <= heap[n][0]) break; [heap[p2], heap[n]] = [heap[n], heap[p2]]; n = p2; } };
+  const pop = () => { const top = heap[0], last = heap.pop(); if (heap.length) { heap[0] = last; let n = 0; for (;;) { const l = 2 * n + 1, r2 = l + 1; let m = n; if (l < heap.length && heap[l][0] < heap[m][0]) m = l; if (r2 < heap.length && heap[r2][0] < heap[m][0]) m = r2; if (m === n) break; [heap[m], heap[n]] = [heap[n], heap[m]]; n = m; } } return top; };
+  const hh = k => Math.hypot(k % W - g0[0], ((k / W) | 0) - g0[1]);
+  gs[sI] = 0; push(sI, hh(sI)); let found = sI === gI, guard = 0;
+  while (heap.length && !found && guard++ < 80000) {
+    const [, k] = pop(); if (done[k]) continue; done[k] = 1; if (k === gI) { found = true; break; }
+    const i = k % W, j = (k / W) | 0;
+    for (let dj = -1; dj <= 1; dj++) for (let di = -1; di <= 1; di++) {
+      if (!di && !dj) continue; const a = i + di, b = j + dj; if (a < 0 || b < 0 || a >= W || b >= H) continue; const n = b * W + a;
+      if (bl[n] || done[n] || (di && dj && (bl[j * W + a] || bl[b * W + i]))) continue;
+      const ng = gs[k] + (di && dj ? 1.4142 : 1); if (ng < gs[n]) { gs[n] = ng; from[n] = k; push(n, ng + hh(n)); }
+    }
+  }
+  if (!found) return null;
+  const cells = []; for (let k = gI; k !== -1; k = from[k]) cells.push(k); cells.reverse();
+  const P = k => ({ x: minX + (k % W) * cell, z: minZ + ((k / W) | 0) * cell });
+  const clear = (a, b) => { const A = P(a), B = P(b), n = Math.ceil(Math.hypot(B.x - A.x, B.z - A.z) / (cell * 0.5)); for (let t = 1; t < n; t++) { const [i, j] = toC(A.x + (B.x - A.x) * t / n, A.z + (B.z - A.z) * t / n); if (bl[j * W + i]) return false; } return true; };
+  const out = []; let cur = 0; // string-pulling: keep only the corners we actually need
+  while (cur < cells.length - 1) { let nx = cells.length - 1; while (nx > cur + 1 && !clear(cells[cur], cells[nx])) nx--; out.push(P(cells[nx])); cur = nx; }
+  const startFree = s0[0] === toC(sx, sz)[0] && s0[1] === toC(sx, sz)[1];
+  if (!startFree) out.unshift({ ...P(sI), ghost: true }); // step off the bed or chair you are on first
+  return out;
+}
+// Walk somewhere along a real path. `act` lets an action's walk move the player even while busy.
+function walkPath(tx, tz, act) {
+  const pts = findPath(playerPos.x, playerPos.z, tx, tz);
+  path = pts && pts.length ? pts.map(q => ({ x: q.x, z: q.z, ghost: q.ghost })) : [{ x: tx, z: tz }];
+  path.act = !!act; return path;
+}
+// Other players and campus students are solid: you walk around them, not through them.
+function bodies() {
+  const out = []; for (const r of remotes.values()) out.push(r.av.root.position);
+  if (!inter) for (const n of npcs) out.push(n.av.root.position); else for (const n of roomNpcs) out.push(n.av.root.position);
+  return out;
+}
 function resolve(p, r = 0.38) {
+  for (const b of bodies()) { const dx = p.x - b.x, dz = p.z - b.z, d = Math.hypot(dx, dz), m = 0.72; if (d < m && d > 1e-4) { p.x = b.x + dx / d * m; p.z = b.z + dz / d * m; } }
   for (const c of colliders) {
     if (p.x > c.minX - r && p.x < c.maxX + r && p.z > c.minZ - r && p.z < c.maxZ + r) {
       const dl = p.x - (c.minX - r), dr = (c.maxX + r) - p.x, dt = p.z - (c.minZ - r), db = (c.maxZ + r) - p.z; const m = Math.min(dl, dr, dt, db);
@@ -780,7 +978,7 @@ function frame(now) {
     let mx = 0, mz = 0, speed = 0, ghost = false;
     if (manual) { path = null; const l = Math.min(1, Math.hypot(ix, iy)); const fx = -Math.sin(cam.yaw), fz = -Math.cos(cam.yaw), rx = Math.cos(cam.yaw), rz = -Math.sin(cam.yaw); mx = fx * iy + rx * ix; mz = fz * iy + rz * ix; const m = Math.hypot(mx, mz); mx /= m; mz /= m; speed = (keys.ShiftLeft || keys.ShiftRight || l > 0.95 && joy.on ? 9 : 5.2) * (joy.on ? Math.max(0.5, l) : 1); }
     else if (path && path.length) { const tg = path[0]; const dx = tg.x - playerPos.x, dz = tg.z - playerPos.z, d = Math.hypot(dx, dz); ghost = tg.ghost; if (d < 0.45) { path.shift(); if (!path.length) path = null; } else { mx = dx / d; mz = dz / d; speed = d > 20 && !inter ? 8 : 5.2; } }
-    if (busy && !ghost) speed = 0;
+    if (busy && !ghost && !path?.act) speed = 0;
     if (speed > 0) {
       const ox = playerPos.x, oz = playerPos.z;
       playerPos.x += mx * speed * dt; playerPos.z += mz * speed * dt;
@@ -791,7 +989,9 @@ function frame(now) {
       if (!['sleep', 'study', 'sit'].includes(curAnim) || !busy) setAnim(speed > 7 ? 'run' : 'walk');
       if (sceneId === 'campus' && sim.walked(moved)) refresh();
     } else if ((curAnim === 'walk' || curAnim === 'run') && !busy) setAnim('idle');
+    updateTog(dt);
     player.root.position.copy(playerPos); player.root.rotation.y = playerRy; player.update(dt, speed || actSpeed);
+    if (sceneId === 'campus') updateMatches(dt, now);
     // triggers
     promptFor = null;
     if (sceneId === 'campus') {
@@ -821,7 +1021,7 @@ function frame(now) {
       const p = r.av.root.position, k = Math.min(1, dt * 10); const ox = p.x, oz = p.z; p.x += (r.x - p.x) * k; p.z += (r.z - p.z) * k;
       let d = r.ry - r.av.root.rotation.y; while (d > Math.PI) d -= Math.PI * 2; while (d < -Math.PI) d += Math.PI * 2; r.av.root.rotation.y += d * k;
       const sp = Math.hypot(p.x - ox, p.z - oz) / Math.max(dt, 1e-3);
-      if (r.emoteT > 0) { r.emoteT -= dt; r.av.setAnim(r.emote); } else r.av.setAnim(['sit', 'study', 'sleep', 'wave', 'dance'].includes(r.a) ? r.a : sp > 0.4 ? (sp > 7 ? 'run' : 'walk') : 'idle');
+      if (r.emoteT > 0) { r.emoteT -= dt; r.av.setAnim(r.emote); } else r.av.setAnim(['sit', 'study', 'sleep', 'wave', 'dance', 'bath', 'wash', 'kick', 'dribble', 'shoot'].includes(r.a) ? r.a : sp > 0.4 ? (sp > 7 ? 'run' : 'walk') : 'idle');
       r.av.update(dt, sp); r.av.showTag(camera.position.distanceTo(p) < 40);
     }
     // network
@@ -844,11 +1044,12 @@ async function startGame(state, fresh) {
   if (preview) { scene.remove(preview.root); preview.dispose(); preview = null; }
   hideScreen(); makePlayer(); playing = true; mode = 'play';
   $('#hud').hidden = false; $('#chat').hidden = touch; $('#joy').hidden = !touch;
-  if (!offline) { net.connect(); await loadSocial(); claimMoney(); }
+  if (!offline) { if (net.serverNow) setServerTime(net.serverNow + (Date.now() - net.serverAt)); net.connect(); await loadSocial(); claimMoney(); }
   const id = `room:${acct.hall}:${acct.room}`;
   await goScene(id, { instant: true });
   const b = inter.hot.find(h => h.id === myBedSpot()); if (b) { playerPos.set(b.x, 0, b.z + 1.3); player.root.position.copy(playerPos); }
   if (fresh) { sim.note(`Moved into ${HALLS.find(h => h.id === acct.hall).n}, Room ${acct.room}.`); save(true); modal({ k: 'Welcome to DU', t: `Welcome, ${acct.name}`, h: HOW, ok: "Let's go" }); }
+  if (!offline && acct.sdc && !S.sdc) setTimeout(() => { sim.summon(['Reported to the SDC: ' + acct.sdc], acct.sdc); save(true); }, 1500);
   refresh();
   if (offline) chatLine('', 'Offline preview: chat, friends and real roommates need the online server.', true);
 }
@@ -874,5 +1075,7 @@ async function boot() {
 }
 try { if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) navigator.serviceWorker.register('sw.js').catch(() => { }); } catch { }
 if (/debug/.test(location.search)) { window.__go = (id, h) => { if (h != null) S.hour = h; return goScene(id); }; window.__game = () => ({ S, sim, acct, offline, sceneId, playing, busy }); window.__objs = () => objectsHere().map(o => { const at = o.h.chipAt || o.h; pv.set(at.x, (o.h.y || 0) + (inter ? 1.55 : 2.4), at.z).project(camera); return { key: o.key, d: Math.hypot(at.x - playerPos.x, at.z - playerPos.z).toFixed(1), sx: Math.round((pv.x + 1) / 2 * innerWidth), sy: Math.round((1 - pv.y) / 2 * innerHeight), z: pv.z.toFixed(3) }; }); }
+window.__profile = id => profile(id); window.__skew = t => setServerTime(t); window.__mv = () => Object.fromEntries(Object.entries(MV).map(([k, v]) => [k, { men: v.men.length, key: v.key }])); window.__pos = () => [playerPos.x, playerPos.z];
+window.__walk = (x, z) => walkPath(x, z, false); window.__path = (x, z) => findPath(playerPos.x, playerPos.z, x, z); window.__cols = () => colliders; window.__tog = () => tog && { ...tog.s }; window.__match = k => match(k); window.__remotes = () => [...remotes.values()].map(r => ({ id: r.d.id, x: r.x, z: r.z, a: r.a, title: r.d.title }));
 window.__dbg = () => ({ cam: camera.position.toArray().map(v => +v.toFixed(2)), p: playerPos.toArray(), scene: sceneId, inter: !!inter, kids: inter ? inter.group.children.length : 0, dist: cam.dist, yaw: cam.yaw, pitch: cam.pitch, outdoor: outdoor.visible });
 boot();

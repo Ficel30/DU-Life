@@ -219,7 +219,8 @@ export function buildCampus(halls) {
   const cl = new THREE.MeshBasicMaterial({ color: '#ffffff' });
   root.add(plane(14, 0.18, cl, -14, 96, 0.05)); { const cc2 = new THREE.Mesh(new THREE.RingGeometry(1.7, 1.9, 40), cl); cc2.rotation.x = -Math.PI / 2; cc2.position.set(-14, 0.05, 96); root.add(cc2); }
   for (const s of [-1, 1]) { const arc = new THREE.Mesh(new THREE.RingGeometry(6, 6.18, 40, 1, s > 0 ? Math.PI : 0, Math.PI), cl); arc.rotation.x = -Math.PI / 2; arc.position.set(-14, 0.05, 96 + s * 13); root.add(arc); root.add(plane(4.8, 5.6, new THREE.MeshStandardMaterial({ color: '#b8452f' }), -14, 96 + s * 10.2, 0.048)); }
-  for (const s of [-1, 1]) root.add(bx(0.08, 2.4, 28, mat('#2b2d3a', { metalness: 0.5 }), -14 + s * 8.4, 1.2, 96, false));
+  // chain-link fence: see-through, so it never blocks the view of the court or the field
+  { const fm = new THREE.MeshStandardMaterial({ color: '#2b2d3a', metalness: 0.5, transparent: true, opacity: 0.28, depthWrite: false }); for (const s of [-1, 1]) root.add(bx(0.08, 2.4, 28, fm, -14 + s * 8.4, 1.2, 96, false)); }
   // a bench by the court for spectators
   root.add(bx(0.5, 0.08, 3.2, mat('#8a5a33'), -4.6, 0.5, 96)); for (const zz of [-1.4, 1.4]) root.add(bx(0.5, 0.5, 0.08, mat('#3b3f46'), -4.6, 0.25, 96 + zz));
   root.add(bx(0.08, 0.5, 3.2, mat('#8a5a33'), -4.35, 0.8, 96));

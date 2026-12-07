@@ -47,6 +47,7 @@ function fileStore(file) {
   let d = { seq: 1, users: [], rels: [], msgs: [], reports: [], blocks: [] };
   try { d = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { }
   d.tx = d.tx || []; d.posts = d.posts || []; d.likes = d.likes || []; d.pseq = d.pseq || 1;
+  d.elections = d.elections || []; d.cands = d.cands || []; d.votes = d.votes || []; d.eseq = d.eseq || 1;
   let t = null; const save = () => { clearTimeout(t); t = setTimeout(() => fs.writeFile(file, JSON.stringify(d), () => { }), 400); };
   const key = (a, b) => a < b ? [a, b] : [b, a];
   return {
@@ -75,12 +76,32 @@ function fileStore(file) {
     async blocks(id) { return d.blocks.filter(x => x.a === id || x.b === id); },
     async addTx(src, dst, amount, note) { d.tx.push({ id: d.tx.length + 1, src, dst, amount, note, ts: Date.now(), claimed: false }); save(); },
     async claimTx(dst) { const l = d.tx.filter(t => t.dst === dst && !t.claimed); l.forEach(t => t.claimed = true); if (l.length) save(); return l; },
+    async deleteUser(id) {
+      const pids = new Set(d.posts.filter(p => p.uid === id).map(p => p.id));
+      d.users = d.users.filter(u => u.id !== id); d.rels = d.rels.filter(r => r.a !== id && r.b !== id); d.msgs = d.msgs.filter(m => m.a !== id && m.b !== id);
+      d.posts = d.posts.filter(p => p.uid !== id); d.likes = d.likes.filter(l => l.uid !== id && !pids.has(l.pid)); d.tx = d.tx.filter(t => t.src !== id && t.dst !== id); d.blocks = d.blocks.filter(b => b.a !== id && b.b !== id);
+      d.cands = d.cands.filter(c => c.uid !== id); d.votes = d.votes.filter(v => v.voter !== id && v.cand !== id);
+      save();
+    },
     async receivedToday(dst) { const since = Date.now() - 864e5; return d.tx.filter(t => t.dst === dst && t.ts > since).reduce((a, t) => a + t.amount, 0); },
     async addPost(uid, name, text) { const p = { id: d.pseq++, uid, name, text, ts: Date.now() }; d.posts.push(p); if (d.posts.length > 3000) d.posts.splice(0, 500); save(); return p; },
     async posts(me, before) { const l = d.posts.filter(p => !before || p.id < before).slice(-40).reverse(); return l.map(p => ({ ...p, likes: d.likes.filter(x => x.pid === p.id).length, liked: d.likes.some(x => x.pid === p.id && x.uid === me) })); },
     async post(id) { return int(id) ? d.posts.find(p => p.id === int(id)) || null : null; },
     async delPost(id) { d.posts = d.posts.filter(p => p.id !== id); d.likes = d.likes.filter(x => x.pid !== id); save(); },
-    async toggleLike(pid, uid) { const i = d.likes.findIndex(x => x.pid === pid && x.uid === uid); if (i >= 0) d.likes.splice(i, 1); else d.likes.push({ pid, uid }); save(); }
+    async toggleLike(pid, uid) { const i = d.likes.findIndex(x => x.pid === pid && x.uid === uid); if (i >= 0) d.likes.splice(i, 1); else d.likes.push({ pid, uid }); save(); },
+    async elOpen(pos, dept) { return d.elections.find(e => e.pos === pos && e.dept === dept && e.status === 'open') || null; },
+    async elCreate(pos, dept, starts, ends) { const e = { id: d.eseq++, pos, dept, starts, ends, status: 'open', winner: null, wname: null }; d.elections.push(e); save(); return e; },
+    async elById(id) { return d.elections.find(e => e.id === id) || null; },
+    async elClose(id, status, winner, wname) { const e = d.elections.find(x => x.id === id); if (e) Object.assign(e, { status, winner, wname, ends: e.status === 'open' ? Math.min(e.ends, Date.now()) : e.ends }); save(); },
+    async elList(n) { return d.elections.slice(-n).reverse(); },
+    async cands(eid) { return d.cands.filter(c => c.eid === eid).map(c => ({ ...c, votes: d.votes.filter(v => v.eid === eid && v.cand === c.uid).length })); },
+    async candAdd(eid, uid, name, slogan) { if (d.cands.some(c => c.eid === eid && c.uid === uid)) return; d.cands.push({ eid, uid, name, slogan, ts: Date.now(), dq: false }); save(); },
+    async candDel(eid, uid) { d.cands = d.cands.filter(c => !(c.eid === eid && c.uid === uid)); d.votes = d.votes.filter(v => !(v.eid === eid && v.cand === uid)); save(); },
+    async candDq(eid, uid, on) { const c = d.cands.find(x => x.eid === eid && x.uid === uid); if (c) { c.dq = !!on; save(); } return !!c; },
+    async myCand(uid) { return d.cands.find(c => c.uid === uid && d.elections.some(e => e.id === c.eid && e.status === 'open')) || null; },
+    async vote(eid, voter, cand) { if (d.votes.some(v => v.eid === eid && v.voter === voter)) return false; d.votes.push({ eid, voter, cand }); save(); return true; },
+    async myVote(eid, voter) { return d.votes.find(v => v.eid === eid && v.voter === voter)?.cand || null; },
+    async holders() { const m = {}; for (const e of d.elections) if (e.status === 'closed' && e.winner) m[e.pos + '|' + e.dept] = e; return Object.values(m); }
   };
 }
 async function pgStore(url) {
@@ -100,7 +121,12 @@ async function pgStore(url) {
     alter table users alter column room type text using room::text;
     alter table reports add column if not exists resolved boolean default false;
     alter table users add column if not exists wallet bigint default 5000;
-    alter table users add column if not exists wcredit bigint;`);
+    alter table users add column if not exists wcredit bigint;
+    alter table users add column if not exists sdc text;
+    create table if not exists elections(id serial primary key, pos text, dept text, starts bigint, ends bigint, status text, winner int, wname text);
+    create index if not exists elections_open on elections(pos, dept, status);
+    create table if not exists cands(eid int, uid int, name text, slogan text, ts bigint, dq boolean default false, primary key(eid, uid));
+    create table if not exists votes(eid int, voter int, cand int, primary key(eid, voter));`);
   const q = (s, p) => pool.query(s, p).then(r => r.rows);
   const key = (a, b) => a < b ? [a, b] : [b, a];
   return {
@@ -129,11 +155,32 @@ async function pgStore(url) {
     async blocks(id) { return q('select * from blocks where a=$1 or b=$1', [id]); },
     async addTx(src, dst, amount, note) { await q('insert into tx(src,dst,amount,note,ts) values($1,$2,$3,$4,$5)', [src, dst, amount, note, Date.now()]); },
     async claimTx(dst) { return q('update tx set claimed=true where dst=$1 and claimed=false returning *', [dst]); },
+    async deleteUser(id) {
+      const c = await pool.connect();
+      try {
+        await c.query('begin');
+        for (const sql of ['delete from cands where uid=$1', 'delete from votes where voter=$1 or cand=$1', 'delete from likes where uid=$1 or pid in (select id from posts where uid=$1)', 'delete from posts where uid=$1', 'delete from msgs where a=$1 or b=$1', 'delete from rels where a=$1 or b=$1', 'delete from tx where src=$1 or dst=$1', 'delete from blocks where a=$1 or b=$1', 'delete from users where id=$1']) await c.query(sql, [id]);
+        await c.query('commit');
+      } catch (e) { await c.query('rollback'); throw e; } finally { c.release(); }
+    },
     async receivedToday(dst) { return +((await q('select coalesce(sum(amount),0)::bigint s from tx where dst=$1 and ts>$2', [dst, Date.now() - 864e5]))[0].s); },
     async addPost(uid, name, text) { return (await q('insert into posts(uid,name,text,ts) values($1,$2,$3,$4) returning *', [uid, name, text, Date.now()]))[0]; },
     async posts(me, before) { return q(`select p.*, (select count(*)::int from likes l where l.pid=p.id) likes, exists(select 1 from likes l where l.pid=p.id and l.uid=$1) liked from posts p ${before ? 'where p.id < $2' : ''} order by p.id desc limit 40`, before ? [me, before] : [me]); },
     async post(id) { return int(id) ? (await q('select * from posts where id=$1', [int(id)]))[0] || null : null; },
     async delPost(id) { await q('delete from likes where pid=$1', [id]); await q('delete from posts where id=$1', [id]); },
+    async elOpen(pos, dept) { return (await q("select * from elections where pos=$1 and dept=$2 and status='open' order by id limit 1", [pos, dept]))[0] || null; },
+    async elCreate(pos, dept, starts, ends) { return (await q("insert into elections(pos,dept,starts,ends,status) values($1,$2,$3,$4,'open') returning *", [pos, dept, starts, ends]))[0]; },
+    async elById(id) { return (await q('select * from elections where id=$1', [id]))[0] || null; },
+    async elClose(id, status, winner, wname) { await q("update elections set status=$2, winner=$3, wname=$4, ends=case when status='open' then least(ends,$5) else ends end where id=$1", [id, status, winner, wname, Date.now()]); },
+    async elList(n) { return q('select * from elections order by id desc limit $1', [n]); },
+    async cands(eid) { return q('select c.*, (select count(*)::int from votes v where v.eid=c.eid and v.cand=c.uid) votes from cands c where c.eid=$1 order by c.ts', [eid]); },
+    async candAdd(eid, uid, name, slogan) { await q('insert into cands(eid,uid,name,slogan,ts) values($1,$2,$3,$4,$5) on conflict do nothing', [eid, uid, name, slogan, Date.now()]); },
+    async candDel(eid, uid) { await q('delete from votes where eid=$1 and cand=$2', [eid, uid]); await q('delete from cands where eid=$1 and uid=$2', [eid, uid]); },
+    async candDq(eid, uid, on) { return (await q('update cands set dq=$3 where eid=$1 and uid=$2 returning uid', [eid, uid, !!on])).length > 0; },
+    async myCand(uid) { return (await q("select c.* from cands c join elections e on e.id=c.eid where c.uid=$1 and e.status='open' limit 1", [uid]))[0] || null; },
+    async vote(eid, voter, cand) { return (await q('insert into votes(eid,voter,cand) values($1,$2,$3) on conflict do nothing returning eid', [eid, voter, cand])).length > 0; },
+    async myVote(eid, voter) { return (await q('select cand from votes where eid=$1 and voter=$2', [eid, voter]))[0]?.cand || null; },
+    async holders() { return q("select distinct on (pos, dept) * from elections where status='closed' and winner is not null order by pos, dept, id desc"); },
     async toggleLike(pid, uid) { const r = await q('delete from likes where pid=$1 and uid=$2 returning pid', [pid, uid]); if (!r.length) await q('insert into likes(pid,uid) values($1,$2) on conflict do nothing', [pid, uid]); }
   };
 }
@@ -146,8 +193,9 @@ const sign = s => crypto.createHmac('sha256', SECRET).update(s).digest('base64ur
 const makeToken = id => { const p = `${id}.${Date.now() + 1000 * 60 * 60 * 24 * 60}`; return p + '.' + sign(p); };
 function readToken(t) { t = String(t || ''); const i = t.lastIndexOf('.'); if (i < 1) return null; const p = t.slice(0, i), a = Buffer.from(sign(p)), b = Buffer.from(t.slice(i + 1)); if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null; const [id, exp] = p.split('.').map(Number); return exp > Date.now() ? int(id) || null : null; }
 // pub() is what other players may see: no date of birth and no room number.
-const pub = u => ({ id: u.id, name: u.name, gender: u.gender, dept: u.dept, level: u.level, hall: u.hall, look: cleanLook(typeof u.look === 'string' ? JSON.parse(u.look || '{}') : u.look, u.gender) });
-const me = u => ({ ...pub(u), room: u.room, adult: ageFrom(u.dob) >= 18, wallet: Math.max(0, Math.floor(+u.wallet || 0)) });
+const titles = new Map(); // player id -> elected office, shown on their name tag
+const pub = u => ({ id: u.id, name: u.name, title: titles.get(u.id) || '', gender: u.gender, dept: u.dept, level: u.level, hall: u.hall, look: cleanLook(typeof u.look === 'string' ? JSON.parse(u.look || '{}') : u.look, u.gender) });
+const me = u => ({ ...pub(u), room: u.room, sdc: u.sdc || '', adult: ageFrom(u.dob) >= 18, wallet: Math.max(0, Math.floor(+u.wallet || 0)) });
 // Credits any whole weeks of stipend the player has not yet collected (capped), persists it, and returns the balance.
 async function settleWallet(u) {
   const now = Date.now(), last = +u.wcredit || +u.created || now;
@@ -187,7 +235,7 @@ function limited(key, n, ms) { const now = Date.now(); const a = (hits.get(key) 
 function over(key, n, ms) { const now = Date.now(); return (hits.get(key) || []).filter(t => now - t < ms).length >= n; }
 setInterval(() => { const now = Date.now(); for (const [k, a] of hits) if (!a.length || now - a[a.length - 1] > 3600e3) hits.delete(k); }, 600e3).unref();
 
-app.get('/api/health', (req, res) => res.json({ ok: true, online: clients.size }));
+app.get('/api/health', (req, res) => res.json({ ok: true, online: clients.size, now: Date.now() }));
 app.get('/api/rooms/:hall', wrap(async (req, res) => { if (!HALLS.some(h => h.id === req.params.hall)) return res.status(404).json({}); res.json({ cap: ROOM_CAP, rooms: ROOMS, counts: await store.roomCounts(req.params.hall) }); }));
 app.post('/api/register', wrap(async (req, res) => {
   const ip = ipOf(req);
@@ -353,8 +401,129 @@ app.post('/api/admin/ban', admin(async (req, res) => {
   await store.updateUser(id, { banned: on }); if (on) clients.get(id)?.ws.close(4003, 'banned');
   res.json({ ok: true, msg: on ? `${u.name} is banned.` : `${u.name} is unbanned.` });
 }));
+// Permanently deletes an account and everything tied to it: friendships, messages, posts, likes, transfers, blocks.
+// Reports about the player are kept (shown as "Deleted") so the admin keeps a record of why.
+app.post('/api/admin/users/:id/delete', admin(async (req, res) => {
+  const id = int(req.params.id); const u = await store.userById(id); if (!u) return res.status(404).json({ error: 'Player not found.' });
+  const partner = (await store.rels(id)).find(r => r.kind === 'date' && r.status === 'accepted');
+  const c = clients.get(id); if (c) { leave(c); clients.delete(id); c.ws.close(4004, 'deleted'); }
+  await store.deleteUser(id);
+  if (partner) setPartner(partner.a === id ? partner.b : partner.a, null);
+  if (titles.has(id)) await refreshTitles();
+  res.json({ ok: true, msg: `${u.name}'s account was deleted.` });
+}));
 app.get('/api/admin/posts', admin(async (req, res) => res.json({ posts: (await store.adminPosts()).map(p => ({ id: p.id, uid: p.uid, name: p.name, text: p.text, ts: +p.ts })) })));
 app.post('/api/admin/posts/:id/delete', admin(async (req, res) => { const id = int(req.params.id); if (!id) return res.status(404).json({ error: 'Post not found.' }); await store.delPost(id); res.json({ ok: true }); }));
+/* ---------------- elections ---------------- */
+// SRC posts are campus-wide; exco posts are per department. Running needs skill levels from the player's game.
+const POS = {
+  src_pres: { n: 'SRC President', scope: 'src', req: { lead: 5, charm: 5 }, minLevel: 200 },
+  src_soc: { n: 'SRC Director of Socials', scope: 'src', req: { charm: 4, dance: 4 } },
+  src_sport: { n: 'SRC Director of Sports', scope: 'src', req: { sport: 5, lead: 2 } },
+  dept_pres: { n: 'President', scope: 'dept', req: { lead: 3, charm: 3 } },
+  dept_soc: { n: 'Social Director', scope: 'dept', req: { charm: 2, dance: 3 } },
+  dept_sport: { n: 'Sports Director', scope: 'dept', req: { sport: 3 } }
+};
+const SKN = { lead: 'Leadership', charm: 'Charisma', dance: 'Dancing', sport: 'Sports', hustle: 'Hustle', code: 'Tech' };
+const ELECTION_MS = Math.max(0.05, +(process.env.ELECTION_HOURS || 168)) * 3600e3;
+const NOM_CLOSE_MS = Math.min(24 * 3600e3, ELECTION_MS / 4); // nominations close this long before voting ends
+const VOTE_MIN_AGE_H = Math.max(0, +(process.env.VOTE_MIN_AGE_HOURS ?? 24));
+const posTitle = (pos, dept) => POS[pos].scope === 'src' ? POS[pos].n : `${dept} ${POS[pos].n}`;
+const stateOf = u => { try { return (typeof u.state === 'string' ? JSON.parse(u.state) : u.state) || {}; } catch { return {}; } };
+const skillLv = (st, k) => Math.min(10, Math.floor((+st[k] || 0) / 10));
+function runBlock(u, pos) {
+  const P = POS[pos], st = stateOf(u);
+  if (st.sdc) return 'You have an open case with the SDC. Clear it first.';
+  if ((st.disc ?? 100) < 40) return 'Your discipline is below 40. Candidates need a clean record.';
+  if (P.minLevel && u.level < P.minLevel) return `Only ${P.minLevel} level and above can run for ${P.n}.`;
+  for (const [k, need] of Object.entries(P.req)) { const have = skillLv(st, k); if (have < need) return `Needs ${SKN[k]} level ${need}. You are level ${have}.`; }
+  return '';
+}
+async function refreshTitles() {
+  const old = new Map(titles); titles.clear();
+  for (const e of await store.holders()) if (POS[e.pos] && !titles.has(e.winner)) titles.set(e.winner, posTitle(e.pos, e.dept));
+  for (const id of new Set([...old.keys(), ...titles.keys()])) if (old.get(id) !== titles.get(id)) { const c = clients.get(id); if (c?.scene) toScene(c.scene, { t: 'title', id, title: titles.get(id) || '' }); }
+}
+async function closeElection(e, status) {
+  const cs = (await store.cands(e.id)).filter(c => !c.dq && c.votes > 0).sort((a, b) => b.votes - a.votes || a.ts - b.ts);
+  const w = status === 'closed' ? cs[0] : null;
+  await store.elClose(e.id, status, w ? w.uid : null, w ? w.name : null);
+  await refreshTitles();
+  if (w) push(w.uid, { t: 'notice', kind: 'elected', text: `You won the election. You are now ${posTitle(e.pos, e.dept)}!`, title: posTitle(e.pos, e.dept) });
+}
+const elLock = new Map();
+async function ensureElection(pos, dept) {
+  const k = pos + '|' + dept; while (elLock.has(k)) await elLock.get(k);
+  let done; elLock.set(k, new Promise(r => done = r));
+  try {
+    let e = await store.elOpen(pos, dept);
+    if (e && Date.now() >= +e.ends) { await closeElection(e, 'closed'); e = null; }
+    return e || await store.elCreate(pos, dept, Date.now(), Date.now() + ELECTION_MS);
+  } finally { elLock.delete(k); done(); }
+}
+const deptOf = (pos, u) => POS[pos].scope === 'src' ? '' : u.dept;
+async function electionView(e, u) {
+  const cs = await store.cands(e.id), closed = e.status !== 'open';
+  return { id: e.id, pos: e.pos, title: posTitle(e.pos, e.dept), dept: e.dept, status: e.status, ends: +e.ends, nomCloses: +e.ends - NOM_CLOSE_MS,
+    req: POS[e.pos].req, minLevel: POS[e.pos].minLevel || 0, myVote: await store.myVote(e.id, u.id), block: runBlock(u, e.pos),
+    cands: cs.filter(c => !c.dq).map(c => ({ uid: c.uid, name: c.name, slogan: c.slogan, me: c.uid === u.id, votes: closed ? c.votes : undefined })) };
+}
+app.get('/api/elections', auth(async (req, res) => {
+  const list = []; for (const pos of Object.keys(POS)) list.push(await electionView(await ensureElection(pos, deptOf(pos, req.u)), req.u));
+  const holders = (await store.holders()).filter(e => POS[e.pos] && (POS[e.pos].scope === 'src' || e.dept === req.u.dept)).map(e => ({ title: posTitle(e.pos, e.dept), uid: e.winner, name: e.wname }));
+  res.json({ now: Date.now(), elections: list, holders, myTitle: titles.get(req.u.id) || '' });
+}));
+async function openElectionFor(req, res) {
+  const e = await store.elById(int(req.params.id));
+  if (!e || !POS[e.pos]) { res.status(404).json({ error: 'Election not found.' }); return null; }
+  if (e.status !== 'open' || Date.now() >= +e.ends) { res.status(400).json({ error: 'This election is over.' }); return null; }
+  if (POS[e.pos].scope === 'dept' && e.dept !== req.u.dept) { res.status(403).json({ error: `Only ${e.dept} students take part in this election.` }); return null; }
+  return e;
+}
+app.post('/api/elections/:id/run', auth(async (req, res) => {
+  if (limited('run' + req.u.id, 10, 3600e3)) return res.status(429).json({ error: 'Too many tries. Wait a while.' });
+  const e = await openElectionFor(req, res); if (!e) return;
+  if (Date.now() >= +e.ends - NOM_CLOSE_MS) return res.status(400).json({ error: 'Nominations are closed. Voting is still open.' });
+  const why = runBlock(req.u, e.pos); if (why) return res.status(400).json({ error: why });
+  const mine = await store.myCand(req.u.id); if (mine) return res.status(400).json({ error: mine.eid === e.id ? 'You are already running for this post.' : 'You are already running for another post. Withdraw from it first.' });
+  if ((await store.cands(e.id)).length >= 12) return res.status(400).json({ error: 'This race already has 12 candidates.' });
+  const slogan = unphone(clean(req.body?.slogan, 80)) || 'Vote for me!';
+  await store.candAdd(e.id, req.u.id, req.u.name, slogan);
+  res.json({ ok: true, msg: `You are now a candidate for ${posTitle(e.pos, e.dept)}. Go and campaign!` });
+}));
+app.post('/api/elections/:id/withdraw', auth(async (req, res) => {
+  const e = await openElectionFor(req, res); if (!e) return;
+  await store.candDel(e.id, req.u.id); res.json({ ok: true, msg: 'You withdrew from the race.' });
+}));
+app.post('/api/elections/:id/vote', auth(async (req, res) => {
+  if (limited('vote' + req.u.id, 30, 600e3)) return res.status(429).json({ error: 'Too many tries. Wait a while.' });
+  const e = await openElectionFor(req, res); if (!e) return;
+  if (Date.now() - (+req.u.created || 0) < VOTE_MIN_AGE_H * 3600e3) return res.status(400).json({ error: `New accounts can vote ${VOTE_MIN_AGE_H} hours after joining.` });
+  const cand = int(req.body?.cand); const c = (await store.cands(e.id)).find(x => x.uid === cand && !x.dq);
+  if (!c) return res.status(400).json({ error: 'That candidate is not in this race.' });
+  if (!(await store.vote(e.id, req.u.id, cand))) return res.status(400).json({ error: 'You already voted in this election.' });
+  res.json({ ok: true, msg: `You voted for ${c.name}.` });
+}));
+// The SDC: an admin can send a player before the Student Disciplinary Committee in the game.
+app.post('/api/sdc/done', auth(async (req, res) => { await store.updateUser(req.u.id, { sdc: null }); res.json({ ok: true }); }));
+app.post('/api/admin/sdc', admin(async (req, res) => {
+  const id = int(req.body?.id), reason = clean(req.body?.reason, 200); const u = await store.userById(id);
+  if (!u) return res.status(404).json({ error: 'Player not found.' }); if (!reason) return res.status(400).json({ error: 'Write what the player did.' });
+  await store.updateUser(id, { sdc: reason }); push(id, { t: 'sdc', reason });
+  res.json({ ok: true, msg: `${u.name} has been summoned to the SDC.` });
+}));
+app.get('/api/admin/elections', admin(async (req, res) => {
+  const out = []; for (const e of await store.elList(40)) out.push({ id: e.id, title: posTitle(e.pos, e.dept), status: e.status, ends: +e.ends, winner: e.wname || '', cands: (await store.cands(e.id)).map(c => ({ uid: c.uid, name: c.name, slogan: c.slogan, votes: c.votes, dq: !!c.dq })) });
+  res.json({ elections: out });
+}));
+app.post('/api/admin/elections/:id/:op', admin(async (req, res) => {
+  const e = await store.elById(int(req.params.id)); if (!e || !POS[e.pos]) return res.status(404).json({ error: 'Election not found.' });
+  const op = req.params.op;
+  if (op === 'end') { if (e.status !== 'open') return res.status(400).json({ error: 'This election is already over.' }); await closeElection(e, 'closed'); return res.json({ ok: true, msg: 'Election ended and counted.' }); }
+  if (op === 'cancel') { await closeElection(e, 'cancelled'); return res.json({ ok: true, msg: 'Election cancelled. Any winner was removed from office.' }); }
+  if (op === 'dq') { const uid = int(req.body?.uid); if (!(await store.candDq(e.id, uid, req.body?.on !== false))) return res.status(404).json({ error: 'Candidate not found.' }); return res.json({ ok: true, msg: req.body?.on === false ? 'Candidate reinstated.' : 'Candidate disqualified.' }); }
+  res.status(404).json({ error: 'Not found.' });
+}));
 app.use('/api', (req, res) => res.status(404).json({ error: 'Not found.' }));
 
 app.use(express.static(path.join(DIR, '..', 'public'), { maxAge: '1h', setHeaders: (res, p) => { if (/index\.html$|sw\.js$/.test(p)) res.setHeader('Cache-Control', 'no-cache'); } }));
@@ -368,8 +537,37 @@ const send = (c, m) => { if (c.ws.readyState === 1) c.ws.send(JSON.stringify(m))
 const push = (id, m) => { const c = clients.get(id); if (c) send(c, m); };
 function setPartner(a, b) { const c = clients.get(a); if (c) { c.partner = b; if (c.scene) toScene(c.scene, { t: 'partner', id: a, p: b }); } const d = b && clients.get(b); if (d) { d.partner = a; if (d.scene) toScene(d.scene, { t: 'partner', id: b, p: a }); } }
 function toScene(scene, m, except) { const s = scenes.get(scene); if (!s) return; const str = JSON.stringify(m); for (const id of s) { if (id === except) continue; const c = clients.get(id); if (c && c.ws.readyState === 1 && !(m.id && c.blocks.has(m.id))) c.ws.send(str); } }
-const view = c => ({ id: c.id, name: c.name, look: c.look, dept: c.dept, level: c.level, x: c.x, z: c.z, ry: c.ry, a: c.a, p: c.partner });
-function leave(c) { if (!c.scene) return; scenes.get(c.scene)?.delete(c.id); toScene(c.scene, { t: 'p-', id: c.id }); c.scene = null; }
+const view = c => ({ id: c.id, name: c.name, title: titles.get(c.id) || '', look: c.look, dept: c.dept, level: c.level, x: c.x, z: c.z, ry: c.ry, a: c.a, p: c.partner });
+function leave(c) { if (c.sess) sessLeave(c); if (!c.scene) return; scenes.get(c.scene)?.delete(c.id); toScene(c.scene, { t: 'p-', id: c.id }); c.scene = null; }
+/* ---- doing things together: ball games, dancing, gisting, studying ---- */
+const TS = +process.env.TOGETHER_SECONDS || 0; // tests shorten the activities
+const SESS = TS ? { ball: TS * 1e3, dance: TS * 1e3, gist: TS * 1e3, study: TS * 1e3 } : { ball: 75e3, dance: 30e3, gist: 30e3, study: 45e3 };
+const sessions = new Map(), invites = new Map(); let sseq = 1;
+const sessView = s => ({ id: s.id, act: s.act, game: s.game, players: s.players.map(id => ({ id, name: clients.get(id)?.name || '', team: s.team[id] })), score: s.score, holder: s.holder, ends: s.ends, left: Math.max(0, s.ends - Date.now()) });
+const sessSend = (s, m) => { for (const id of s.players) push(id, m); };
+function endSess(s, why) {
+  if (!sessions.delete(s.id)) return;
+  for (const id of s.players) { const c = clients.get(id); if (c && c.sess === s.id) c.sess = null; }
+  sessSend(s, { t: 'sessEnd', id: s.id, act: s.act, score: s.score, team: s.team, why, full: Date.now() >= s.ends - 1500 || Date.now() - s.start >= (s.ends - s.start) / 2 });
+}
+function sessLeave(c) {
+  const s = c.sess && sessions.get(c.sess); c.sess = null; if (!s) return;
+  s.players = s.players.filter(i => i !== c.id); push(c.id, { t: 'sessEnd', id: s.id, act: s.act, score: s.score, team: s.team, why: 'you left', full: false });
+  if (s.players.length < 2) endSess(s, 'the others left'); else { if (s.holder === c.id) s.holder = s.players[0]; sessSend(s, { t: 'sess', s: sessView(s) }); }
+}
+setInterval(() => {
+  for (const s of [...sessions.values()]) {
+    if (Date.now() >= s.ends) { endSess(s, 'done'); continue; }
+    if (s.act !== 'ball') continue;
+    // the ball moves to a player (better sports skill gets it more), and sometimes they score
+    const w = s.players.map(id => 1 + (s.sk[id] || 0) * 0.3), tot = w.reduce((a, b) => a + b, 0); let r = Math.random() * tot, h = s.players[0];
+    for (let i = 0; i < w.length; i++) { r -= w[i]; if (r <= 0) { h = s.players[i]; break; } }
+    s.holder = h; const p = (s.game === 'football' ? 0.08 : 0.3) * (1 + (s.sk[h] || 0) * 0.04);
+    if (Math.random() < p) s.score[s.team[h]] += s.game === 'football' ? 1 : Math.random() < 0.25 ? 3 : 2;
+    sessSend(s, { t: 'sessTick', id: s.id, score: s.score, holder: s.holder });
+  }
+  for (const [k, v] of invites) if (Date.now() - v.ts > 40e3) invites.delete(k);
+}, 1500);
 const SCENE_RE = /^(campus|lobby:[A-Z]{2}|room:[A-Z]{2}:[A-Z]\d{1,2}|b:[a-z]{2,12})$/;
 
 wss.on('connection', async (ws, req) => {
@@ -411,6 +609,33 @@ wss.on('connection', async (ws, req) => {
       const msg = await store.addMsg(c.id, to, c.id, text);
       const out = { t: 'dm', from: c.id, to, name: c.name, text, ts: +msg.ts };
       send(c, out); push(to, out);
+    } else if (m.t === 'inv' && c.scene) {
+      const to = clients.get(int(m.to)), act = String(m.act || ''); const note = text => send(c, { t: 'notice', kind: 'text', text });
+      if (!to || to.id === c.id || !Object.hasOwn(SESS, act) || c.blocks.has(to.id) || to.blocks.has(c.id)) return;
+      if (to.scene !== c.scene || Math.hypot(to.x - c.x, to.z - c.z) > 12) return note(`Get closer to ${to.name} first.`);
+      if (act === 'ball' && c.scene !== 'campus') return note('Ball games are played on the Sports Field or the Basketball Court.');
+      if (act === 'study' && !(c.scene.startsWith('room:') || c.scene === 'b:library')) return note('Study together in your room or at the library.');
+      const mine = c.sess && sessions.get(c.sess); if (mine && (mine.act !== act || mine.players.length >= 4)) return note('Finish what you are doing first.');
+      if (to.sess) return note(`${to.name} is busy right now.`);
+      if (limited('inv' + c.id, 6, 30e3)) return note('Slow down. Wait for an answer.');
+      const game = act === 'ball' ? (m.game === 'basketball' ? 'basketball' : 'football') : '';
+      invites.set(c.id + '>' + to.id, { act, game: mine ? mine.game : game, ts: Date.now() });
+      send(to, { t: 'inv', from: c.id, name: c.name, act, game: mine ? mine.game : game }); note(`Invite sent to ${to.name}.`);
+    } else if (m.t === 'invOk') {
+      const from = clients.get(int(m.from)), k = from && from.id + '>' + c.id, inv = k && invites.get(k); const note = text => send(c, { t: 'notice', kind: 'text', text });
+      if (!inv) return note('That invite has expired.'); invites.delete(k);
+      if (from.scene !== c.scene || Math.hypot(from.x - c.x, from.z - c.z) > 14) return note(`You and ${from.name} are too far apart now.`);
+      let s = from.sess && sessions.get(from.sess);
+      if (s && (s.act !== inv.act || s.players.length >= 4)) return note(`${from.name} is busy right now.`);
+      if (c.sess) sessLeave(c);
+      if (!s) { s = { id: sseq++, act: inv.act, game: inv.game, players: [from.id], team: { [from.id]: 0 }, sk: {}, score: [0, 0], holder: from.id, start: Date.now(), ends: Date.now() + SESS[inv.act] }; sessions.set(s.id, s); from.sess = s.id; }
+      const t0 = s.players.filter(i => s.team[i] === 0).length; s.players.push(c.id); s.team[c.id] = t0 > s.players.length - 1 - t0 ? 1 : 0; c.sess = s.id;
+      for (const id of s.players) if (s.sk[id] == null) { const uu = await store.userById(id); s.sk[id] = uu ? skillLv(stateOf(uu), 'sport') : 0; }
+      if (sessions.has(s.id)) sessSend(s, { t: 'sess', s: sessView(s) });
+    } else if (m.t === 'invNo') {
+      const from = clients.get(int(m.from)); if (from && invites.delete(from.id + '>' + c.id)) send(from, { t: 'notice', kind: 'text', text: `${c.name} said not now.` });
+    } else if (m.t === 'sessLeave') {
+      sessLeave(c);
     } else if (m.t === 'emote' && c.scene && EMOTES.includes(m.e)) {
       toScene(c.scene, { t: 'emote', id: c.id, e: m.e }, c.id);
     }
@@ -426,4 +651,5 @@ setInterval(() => {
 }, 100);
 setInterval(() => { for (const c of clients.values()) if (c.ws.readyState === 1) c.ws.ping(); }, 25000);
 
+refreshTitles().catch(e => console.error(e));
 server.listen(PORT, () => console.log(`DU Life server on http://localhost:${PORT} (${process.env.DATABASE_URL ? 'Postgres' : 'file storage'})`));

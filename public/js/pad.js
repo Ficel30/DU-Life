@@ -1,7 +1,7 @@
 // DU Pad: the in-game tablet (phones are banned on campus, tablets are for "academic use").
-// Apps: Messages, People, Bank, Buzz, Map, Portal, Diary, Settings.
+// Apps: Messages, People, Bank, Buzz, Map, Portal, Hustle, Elections, Sports, Diary, Settings.
 import { HALLS, DEPTS, SKINS } from './config.js';
-import { naira, DAYS, SEMS, clock, cls, ACH } from './sim.js';
+import { naira, DAYS, SEMS, clock, cls, ACH, SKILLS, lvl } from './sim.js';
 
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const initials = n => String(n || '?').trim().split(/\s+/).map(w => w[0]).join('').slice(0, 2).toUpperCase();
@@ -23,6 +23,8 @@ const I = {
   send: '<path d="M4 12 20 4l-6 16-3-7z"/>',
   heart: '<path d="M12 19.5s-7.5-4.4-7.5-9.7A4.3 4.3 0 0 1 12 7.3a4.3 4.3 0 0 1 7.5 2.5c0 5.3-7.5 9.7-7.5 9.7z"/>',
   x: '<path d="M6 6l12 12M18 6 6 18"/>',
+  vote: '<path d="M4 13.5h16v6H4z"/><path d="M8 13.5V5.5h8v8"/><path d="m10 9.2 1.6 1.6 3-3.2"/>',
+  ball: '<circle cx="12" cy="12" r="7.5"/><path d="M12 4.5v15M4.5 12h15M6.7 6.7c2.6 2.4 2.6 8.2 0 10.6M17.3 6.7c-2.6 2.4-2.6 8.2 0 10.6"/>',
   cash: '<rect x="3" y="6.5" width="18" height="11" rx="2"/><circle cx="12" cy="12" r="2.6"/><path d="M6.5 9.5v5M17.5 9.5v5"/>'
 };
 const ic = (k, cls = '') => `<svg class="ico ${cls}" viewBox="0 0 24 24" aria-hidden="true">${I[k]}</svg>`;
@@ -34,6 +36,8 @@ const APPS = [
   { id: 'map', n: 'Map', i: 'map', c: 'linear-gradient(150deg,#45d4c5,#13848a)' },
   { id: 'portal', n: 'Portal', i: 'cap', c: 'linear-gradient(150deg,#a57bff,#5b34c9)' },
   { id: 'earn', n: 'Hustle', i: 'cash', c: 'linear-gradient(150deg,#7bd88f,#2e8a47)' },
+  { id: 'vote', n: 'Elections', i: 'vote', c: 'linear-gradient(150deg,#ffb36b,#c9531e)' },
+  { id: 'live', n: 'Sports', i: 'ball', c: 'linear-gradient(150deg,#6fd3ff,#1f78c9)' },
   { id: 'diary', n: 'Diary', i: 'book', c: 'linear-gradient(150deg,#ff9b5e,#d2552d)' },
   { id: 'set', n: 'Settings', i: 'gear', c: 'linear-gradient(150deg,#9aa7b0,#56626b)' }
 ];
@@ -71,7 +75,7 @@ export function createPad(G) {
       <div class="clockbig"><b>${clock(S.hour)}</b><span>${DAYS[sim.dow()]} · ${SEMS[S.sem]} semester · Week ${sim.week()}</span></div>
       <div class="widget"><div><span>Cash</span><b>${naira(S.money)}</b></div><div><span>DU Wallet</span><b>${G.offline ? 'Online' : wallet == null ? '…' : naira(wallet)}</b></div><div><span>CGPA</span><b>${sim.cg()}</b></div></div>
       <div class="apps">${APPS.map(a => `<button type="button" class="app" data-app="${a.id}"><span class="aic" style="background:${a.c}">${ic(a.i)}${counts[a.id] ? `<em>${counts[a.id] > 9 ? '9+' : counts[a.id]}</em>` : ''}</span><span>${a.n}</span></button>`).join('')}</div>
-      <p class="tip">${esc(sim.hint() || 'Tip: savings in the Campus Bank grow 1.5% every Monday.')}</p></div>`);
+      <p class="tip">${esc(sim.hint() || 'Tip: tap another student to play ball, dance, gist or study together.')}</p></div>`);
   }
   function open(id, arg) {
     if (!G.playing()) return;
@@ -83,7 +87,7 @@ export function createPad(G) {
   function go(id, arg) {
     app = id; sub = null;
     if (id === 'map') { close(); G.bigMap(); return; }
-    ({ msg: msgApp, ppl: peopleApp, bank: bankApp, buzz: buzzApp, portal: portalApp, diary: diaryApp, set: setApp, earn: earnApp }[id])(arg);
+    ({ msg: msgApp, ppl: peopleApp, bank: bankApp, buzz: buzzApp, portal: portalApp, diary: diaryApp, set: setApp, earn: earnApp, vote: voteApp, live: liveApp }[id])(arg);
   }
   const needOnline = what => `<div class="blank">${ic('msg', 'big')}<b>${what} needs the online game</b><p>Play at the live link with an account to message real students, see who is online and post on Buzz. Everything else on the Pad works here.</p></div>`;
 
@@ -261,10 +265,57 @@ export function createPad(G) {
     shell('Student Portal', `<div class="idcard">${av(a.look, a.name, false, 'lg')}<div><b>${esc(a.name)}</b><span>${esc(DEPTS[a.dept]?.n || '')}</span><span>${S.level} Level · ${esc(hall)}, ${esc(a.room)}</span></div></div>
       <div class="stats"><div><span>CGPA</span><b>${sim.cg()}</b><small>${S.tu ? esc(cls(sim.cgNum())) : 'No results yet'}</small></div><div class="${att < 75 ? 'warn' : ''}"><span>Attendance</span><b>${att}%</b><small>${att < 75 ? 'Below 75%: risk of bar' : 'Need 75% to write exams'}</small></div><div><span>Discipline</span><b>${Math.round(S.disc)}</b><small>${S.disc < 50 ? 'Disciplinary risk' : 'Good standing'}</small></div></div>
       <div class="notice"><b>Coming up</b><span>${esc(nextUp)}</span></div>
+      ${skillsHtml(S)}
+      ${S.sdc ? `<div class="notice warn"><b>SDC case open</b><span>Appear before the Student Disciplinary Committee at the Senate Building. ${esc(S.sdc.why.join('; '))}</span></div>` : S.svcLeft ? `<div class="notice warn"><b>Community service</b><span>${S.svcLeft} session${S.svcLeft > 1 ? 's' : ''} left at the Senate Building.</span></div>` : ''}
       <h3 class="sec">${SEMS[S.sem]} semester courses</h3>
       ${cs.length ? `<div class="txl">${cs.map((c, i) => `<div class="tx"><div><b>${esc(c.c)}</b><span>${esc(c.t)}</span></div><em class="${S.barred.includes(i) ? 'out' : ''}">${S.barred.includes(i) ? 'Barred' : c.u + ' units'}</em></div>`).join('')}</div>` : '<p class="empty">No courses this semester.</p>'}
       <button class="btn wide" type="button" id="pTr">Full transcript</button>`);
     document.querySelector('#pTr').onclick = () => G.transcript();
+  }
+
+  function skillsHtml(S) {
+    return `<h3 class="sec">Skills · level 0 to 10</h3><div class="skl">${SKILLS.map(x => { const v = S[x.k] || 0, L = lvl(v); return `<div class="sk"><div><b>${esc(x.n)}</b><em>Level ${L}${L < 10 ? '' : ' · Max'}</em></div><div class="bar"><i style="width:${L >= 10 ? 100 : (v % 10) * 10}%"></i></div><span>${esc(x.how)}</span></div>`; }).join('')}</div>`;
+  }
+
+  /* ---------- Elections: SRC and department excos ---------- */
+  const left = ms => { const h = Math.max(0, ms) / 3600e3; return h >= 48 ? Math.round(h / 24) + ' days' : h >= 1 ? Math.round(h) + ' hours' : Math.max(1, Math.round(h * 60)) + ' min'; };
+  const SKN = { lead: 'Leadership', charm: 'Charisma', dance: 'Dancing', sport: 'Sports', hustle: 'Hustle', code: 'Tech' };
+  async function voteApp() {
+    if (G.offline) { shell('Elections', needOnline('Voting')); return; }
+    shell('Elections', '<p class="empty">Loading…</p>');
+    let r; try { await G.saveNow(); r = await G.net.api('elections'); } catch (e) { if (app === 'vote') shell('Elections', `<p class="empty">${esc(e.message)}</p>`); return; }
+    if (app !== 'vote') return;
+    const me = G.acct, S = G.S, nowS = r.now;
+    const card = e => {
+      const nom = nowS < e.nomCloses, running = e.cands.some(c => c.me);
+      const req = Object.entries(e.req).map(([k, n]) => `${SKN[k]} ${n}${lvl(S[k]) >= n ? ' ✓' : ''}`).join(' · ') + (e.minLevel ? ` · ${e.minLevel}L+` : '');
+      return `<div class="el"><div class="elh"><b>${esc(e.title)}</b><span>Voting ends in ${left(e.ends - nowS)}${nom ? ` · nominations close in ${left(e.nomCloses - nowS)}` : ' · nominations closed'}</span><small>To run: ${esc(req)}</small></div>
+        ${e.cands.length ? e.cands.map(c => `<div class="tx"><div><b>${esc(c.name)}${c.me ? ' (you)' : ''}</b><span>“${esc(c.slogan)}”</span></div>${e.myVote === c.uid ? '<em class="in">Your vote</em>' : e.myVote ? '' : `<button class="btn sm" type="button" data-vote="${e.id}:${c.uid}">Vote</button>`}</div>`).join('') : '<p class="empty">No candidates yet. Be the first.</p>'}
+        <div class="row">${running ? `<button class="btn sm ghost" type="button" data-wd="${e.id}">Withdraw</button>` : nom ? (e.block ? `<span class="why">${esc(e.block)}</span>` : `<button class="btn sm" type="button" data-run="${e.id}">Run for this post</button>`) : ''}</div></div>`;
+    };
+    const src = r.elections.filter(e => !e.dept), dep = r.elections.filter(e => e.dept);
+    shell('Elections', `${r.myTitle ? `<div class="notice"><b>You hold office</b><span>${esc(r.myTitle)}</span></div>` : ''}
+      <p class="empty">Win votes from other players. Build your skills to qualify, then campaign: chat, Buzz and making friends all help. One vote per election.</p>
+      ${r.holders.length ? `<h3 class="sec">In office now</h3><div class="txl">${r.holders.map(h => `<div class="tx"><div><b>${esc(h.title)}</b><span>${esc(h.name)}</span></div></div>`).join('')}</div>` : ''}
+      <h3 class="sec">Student Representative Council</h3>${src.map(card).join('')}
+      <h3 class="sec">${esc(DEPTS[me.dept]?.n || me.dept)} excos</h3>${dep.map(card).join('')}
+      ${skillsHtml(S)}`);
+    const b = document.querySelector('#padB'), act = async (path, body) => { try { const x = await G.net.api(path, body); G.toast(x.msg, 'good'); } catch (e) { G.toast(e.message, 'bad'); } voteApp(); };
+    b.querySelectorAll('[data-vote]').forEach(x => x.onclick = () => { const [eid, uid] = x.dataset.vote.split(':'); act(`elections/${eid}/vote`, { cand: +uid }); });
+    b.querySelectorAll('[data-wd]').forEach(x => x.onclick = () => act(`elections/${x.dataset.wd}/withdraw`, {}));
+    b.querySelectorAll('[data-run]').forEach(x => x.onclick = () => G.modal({ k: 'Campaign', t: 'Your campaign slogan', h: '<input id="slg" maxlength="80" placeholder="e.g. A better DU for all">', ch: [{ l: 'Declare', f: () => act(`elections/${x.dataset.run}/run`, { slogan: document.querySelector('#slg')?.value || '' }) }, { l: 'Cancel' }] }));
+  }
+
+  /* ---------- Sports: live and upcoming inter-department matches ---------- */
+  function liveApp() {
+    const row = (k, where, go) => { const m = G.match(k); return `<div class="el"><div class="elh"><b>${m.live ? '<i class="live">LIVE</i> ' : ''}${esc(m.an)} vs ${esc(m.bn)}</b><span>${k === 'football' ? 'Football' : 'Basketball'} · ${esc(where)}</span></div>
+      <div class="score"><b>${esc(m.a)}</b><strong>${m.live ? `${m.score[0]} – ${m.score[1]}` : 'vs'}</strong><b>${esc(m.b)}</b></div><p class="empty">${m.live ? esc(m.clock) : `Starts ${esc(m.soon)}`}</p>
+      <div class="row"><button class="btn sm" type="button" data-go="${go}">Go and watch</button></div></div>`; };
+    shell('Sports', `<p class="empty">Inter-department matches run all day: football on the hour, basketball at half past. Everyone online sees the same match. Sit in the stands or on the court bench to watch.</p>
+      ${row('football', 'Sports Field', 'sports')}${row('basketball', 'Basketball Court', 'court')}
+      <h3 class="sec">Play with other students</h3><p class="empty">On the field or the court, tap another student and choose Play together. Games last about a minute. Up to 4 players.</p>`);
+    document.querySelectorAll('#padB [data-go]').forEach(b => b.onclick = () => { close(); G.goTo(b.dataset.go); });
+    if (app === 'live') setTimeout(() => { if (app === 'live' && isOpen()) liveApp(); }, 5000);
   }
 
   /* ---------- Hustle: every way to make money, and where ---------- */
@@ -272,12 +323,13 @@ export function createPad(G) {
     { t: 'Weekly allowance', w: 'Automatic, every Monday', pay: () => naira(G.sim.allow()) + ' / week', note: 'Spending cash from home.' },
     { t: 'DU Wallet credit', w: 'Automatic, every week', pay: () => naira(G.walletStipend()) + ' / week', note: 'Send it to friends or cash it out.' },
     { t: 'Tutor junior students', w: 'University Library', go: 'library', pay: () => '₦3,500', note: 'Needs knowledge 45+.' },
-    { t: 'Freelance web gig', w: 'ICT Centre', go: 'ict', pay: () => '₦6,000+', note: 'Needs tech skill 30+. Learn to code there first.' },
+    { t: 'Freelance web gig', w: 'ICT Centre', go: 'ict', pay: () => '₦6,000+', note: 'Needs Tech level 3. Learn to code there first.' },
+    { t: 'Perform at talent night', w: 'Auditorium', go: 'auditorium', pay: () => '₦5,000+', note: 'Saturdays 6pm to 10pm. Needs Dancing level 3.' },
     { t: 'Bursary student assistant', w: 'Senate Building', go: 'senate', pay: () => '₦4,500', note: 'Weekdays, 8am to 3pm.' },
     { t: 'Kitchen part-time', w: 'University Cafeteria', go: 'caf', pay: () => '₦3,000', note: 'Evenings, 5pm to 9pm. Free food after.' },
     { t: 'Sell data and airtime (POS)', w: 'Gate Shops', go: 'market', pay: () => '₦1,500+', note: '8am to 8pm. Pays more as your hustle grows.' },
     { t: 'Sell snacks in the hostel', w: 'Your hall common room', go: 'hall', pay: () => '₦900+ a pack', note: 'Buy 10 packs at the Gate Shops first.' },
-    { t: () => (G.acct?.gender === 'F' ? 'Braid' : 'Barb') + ' hair for hall mates', w: 'Your hall common room', go: 'hall', pay: () => '₦2,500+', note: 'Needs hustle skill 15.' },
+    { t: () => (G.acct?.gender === 'F' ? 'Braid' : 'Barb') + ' hair for hall mates', w: 'Your hall common room', go: 'hall', pay: () => '₦2,500+', note: 'Needs Hustle level 2.' },
     { t: "Wash a senior's clothes", w: 'Your room bathroom', go: 'hall', pay: () => '₦2,000', note: 'Hard work, but money is money.' },
     { t: 'SIWES shift', w: 'ICT Centre', go: 'ict', pay: () => '₦4,000 a day', note: 'Only in 300 level, Omega semester.' },
     { t: 'Call home', w: 'Senate Building, Records', go: 'senate', pay: () => 'Luck', note: 'Once a week. Parents may send money.' }

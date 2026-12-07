@@ -119,6 +119,37 @@ console.log('\n6. Injection & crash attempts');
   await sleep(500); const h2 = await api('api/health'); safe(h2.s === 200 ? 'server healthy after websocket storm' : 'server DOWN after storm ' + h2.s); w.close();
 }
 
+// 8. ELECTIONS, SDC and play-together sessions
+console.log('\n8. Elections, SDC and sessions');
+{
+  const c = await mkuser({ name: 'Cand' }), v = await mkuser({ name: 'Voter' }), x = await mkuser({ name: 'Thief' });
+  await api('api/state', { token: c.token, method: 'PUT', body: { state: { lead: 100, charm: 100, disc: 100 } } });
+  const el = (await api('api/elections', { token: c.token })).j.elections || []; const e = el.find(q => q.pos === 'dept_pres');
+  const run = await api(`api/elections/${e.id}/run`, { token: c.token, body: { slogan: '<img src=x onerror=alert(1)>' } });
+  hit('info', 'Self-reported skills', run.s === 200 ? 'skill levels come from the player\'s own save, so a tampered save can qualify to run (votes are still one per real account, 24h old)' : 'run refused');
+  // double voting with parallel requests
+  const rs = await Promise.all(Array.from({ length: 15 }, () => api(`api/elections/${e.id}/vote`, { token: v.token, body: { cand: c.id } })));
+  const okN = rs.filter(r => r.s === 200).length;
+  if (okN > 1) hit('HIGH', 'Double voting', `${okN} parallel votes from one account were accepted`); else if (okN === 1) safe('15 parallel votes from one account: exactly 1 counted'); else hit('info', 'Vote', 'vote refused: ' + JSON.stringify(rs[0].j));
+  // cross-department vote
+  const other = await mkuser({ name: 'Other', dept: 'SEN' });
+  const cross = await api(`api/elections/${e.id}/vote`, { token: other.token, body: { cand: c.id } });
+  if (cross.s === 200) hit('HIGH', 'Cross-department voting', 'a SEN student voted in CSC excos'); else safe('other departments cannot vote in CSC excos');
+  // clearing your own SDC case is harmless (server only stores the admin's note); admin endpoints still need the key
+  const sd = await api('api/admin/sdc', { body: { id: c.id, reason: 'x' } }); if (sd.s !== 403) hit('HIGH', 'SDC without admin key', 'status ' + sd.s); else safe('SDC summons needs the admin key');
+  const en = await api(`api/admin/elections/${e.id}/end`, { body: {} }); if (en.s !== 403) hit('HIGH', 'End election without admin key', 'status ' + en.s); else safe('ending elections needs the admin key');
+  // sessions: stealing someone else's invite, and invite spam
+  const a = await sock(c.token), b = await sock(v.token), t = await sock(x.token); await sleep(200);
+  for (const w of [a, b, t]) w.send({ t: 'join', scene: 'campus', x: 0, z: 0 }); await sleep(200);
+  a.send({ t: 'inv', to: v.id, act: 'dance' }); await sleep(150); t.send({ t: 'invOk', from: c.id }); await sleep(200);
+  if (t.got.some(m => m.t === 'sess')) hit('HIGH', 'Invite hijack', 'a third player joined using someone else\'s invite'); else safe('cannot accept an invite meant for someone else');
+  for (let i = 0; i < 30; i++) a.send({ t: 'inv', to: x.id, act: 'gist' }); await sleep(400);
+  const spam = t.got.filter(m => m.t === 'inv').length; if (spam > 8) hit('MED', 'Invite spam', `${spam} invites delivered in a burst`); else safe(`invite flood limited (${spam} of 30 delivered)`);
+  for (let i = 0; i < 100; i++) a.send({ t: ['inv', 'invOk', 'invNo', 'sessLeave'][i % 4], to: { x: 1 }, from: '../1', act: '__proto__', game: 1e9 });
+  await sleep(300); const h = await api('api/health'); safe(h.s === 200 ? 'server healthy after session junk' : 'server DOWN ' + h.s);
+  [a, b, t].forEach(w => w.close());
+}
+
 // 7. HEADERS / CSP
 console.log('\n7. Response headers');
 {

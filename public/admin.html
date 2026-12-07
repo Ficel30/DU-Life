@@ -58,7 +58,7 @@ input:focus{outline:0;border-color:var(--ok)}
  </form>
  <div id="app" hidden>
   <div class="stats" id="stats"></div>
-  <div class="tabs"><button type="button" data-t="reports" aria-pressed="true">Reports</button><button type="button" data-t="users" aria-pressed="false">Players</button><button type="button" data-t="posts" aria-pressed="false">Buzz posts</button></div>
+  <div class="tabs"><button type="button" data-t="reports" aria-pressed="true">Reports</button><button type="button" data-t="users" aria-pressed="false">Players</button><button type="button" data-t="posts" aria-pressed="false">Buzz posts</button><button type="button" data-t="elections" aria-pressed="false">Elections</button></div>
   <div id="view"></div>
  </div>
 </main>
@@ -91,6 +91,7 @@ input:focus{outline:0;border-color:var(--ok)}
     $('#stats').innerHTML = [['Players', s.users], ['Online now', s.online], ['Open reports', s.reports], ['Banned', s.banned], ['Buzz posts', s.posts]].map(function (x) { return '<div><span>' + x[0] + '</span><b>' + x[1] + '</b></div>'; }).join('');
   }
   async function refreshStats() { try { stats(await api('summary')); } catch (e) { } }
+  function sdcBtn(id, why) { return '<button class="btn sm ghost" type="button" data-sdc="' + id + '" data-why="' + esc(why || '') + '">Send to SDC</button>'; }
   function banBtn(id, banned) { return '<button class="btn sm ' + (banned ? 'ghost' : 'red') + '" type="button" data-ban="' + id + '" data-on="' + (!banned) + '">' + (banned ? 'Unban' : 'Ban') + '</button>'; }
   async function show(t) {
     tab = t; document.querySelectorAll('.tabs button').forEach(function (b) { b.setAttribute('aria-pressed', b.dataset.t === t); });
@@ -101,7 +102,7 @@ input:focus{outline:0;border-color:var(--ok)}
         v.innerHTML = '<div class="list">' + (r.length ? r.map(function (x) {
           return '<div class="item' + (x.resolved ? ' done' : '') + '"><div><b>' + esc(x.target.name) + '</b> <span class="meta">@' + esc(x.target.uname) + ' · #' + x.target.id + '</span>' + (x.target.banned ? '<span class="tag red">Banned</span>' : '') + (x.resolved ? '<span class="tag">Resolved</span>' : '') +
             '<div class="meta">Reported by ' + esc(x.from.name) + ' (@' + esc(x.from.uname) + ') · ' + when(x.ts) + '</div><q>' + esc(x.reason || '(no reason given)') + '</q></div>' +
-            '<div class="acts">' + banBtn(x.target.id, x.target.banned) + (x.resolved ? '' : '<button class="btn sm ghost" type="button" data-res="' + x.id + '">Mark resolved</button>') + '</div></div>';
+            '<div class="acts">' + sdcBtn(x.target.id, x.reason) + banBtn(x.target.id, x.target.banned) + (x.resolved ? '' : '<button class="btn sm ghost" type="button" data-res="' + x.id + '">Mark resolved</button>') + '</div></div>';
         }).join('') : '<p class="empty">No reports. All quiet on campus.</p>') + '</div>';
       }
       if (t === 'users') {
@@ -110,8 +111,17 @@ input:focus{outline:0;border-color:var(--ok)}
         var u = (await api('users?q=' + encodeURIComponent(v._q || ''))).users;
         $('#ul').innerHTML = u.length ? u.map(function (x) {
           return '<div class="item"><div><b>' + esc(x.name) + '</b> <span class="meta">@' + esc(x.uname) + ' · #' + x.id + '</span>' + (x.online ? '<span class="tag on">Online</span>' : '') + (x.banned ? '<span class="tag red">Banned</span>' : '') +
-            '<div class="meta">' + esc(x.dept) + ' · ' + x.level + 'L · ' + esc(x.hall) + ' ' + esc(x.room) + ' · joined ' + when(x.created) + '</div></div><div class="acts">' + banBtn(x.id, x.banned) + '</div></div>';
+            '<div class="meta">' + esc(x.dept) + ' · ' + x.level + 'L · ' + esc(x.hall) + ' ' + esc(x.room) + ' · joined ' + when(x.created) + '</div></div><div class="acts">' + sdcBtn(x.id) + banBtn(x.id, x.banned) + '<button class="btn sm red" type="button" data-delu="' + x.id + '" data-un="' + esc(x.uname) + '">Delete account</button></div></div>';
         }).join('') : '<p class="empty">No players found.</p>';
+      }
+      if (t === 'elections') {
+        var el = (await api('elections')).elections;
+        v.innerHTML = '<p class="empty" style="text-align:left">Elections run for a week and restart on their own. End one early to count the votes now, cancel one to void it (this also removes its winner from office), or disqualify a candidate who broke the rules.</p><div class="list">' + (el.length ? el.map(function (e) {
+          return '<div class="item' + (e.status !== 'open' ? ' done' : '') + '"><div><b>' + esc(e.title) + '</b> <span class="tag' + (e.status === 'open' ? ' on' : '') + '">' + esc(e.status) + '</span>' + (e.winner ? '<span class="tag">Winner: ' + esc(e.winner) + '</span>' : '') +
+            '<div class="meta">#' + e.id + ' · ' + (e.status === 'open' ? 'ends ' : 'ended ') + when(e.ends) + '</div>' +
+            (e.cands.length ? e.cands.map(function (c) { return '<div class="meta">' + esc(c.name) + ' · ' + c.votes + ' vote' + (c.votes === 1 ? '' : 's') + (c.dq ? ' · <b>disqualified</b>' : '') + ' · “' + esc(c.slogan) + '” <button class="btn sm ' + (c.dq ? 'ghost' : 'red') + '" type="button" data-dq="' + e.id + ':' + c.uid + ':' + (!c.dq) + '">' + (c.dq ? 'Reinstate' : 'Disqualify') + '</button></div>'; }).join('') : '<div class="meta">No candidates.</div>') + '</div>' +
+            '<div class="acts">' + (e.status === 'open' ? '<button class="btn sm" type="button" data-eop="' + e.id + ':end">End and count</button>' : '') + (e.status !== 'cancelled' ? '<button class="btn sm red" type="button" data-eop="' + e.id + ':cancel">Cancel</button>' : '') + '</div></div>';
+        }).join('') : '<p class="empty">No elections yet. They start when a player opens the Elections app.</p>') + '</div>';
       }
       if (t === 'posts') {
         var p = (await api('posts')).posts;
@@ -129,6 +139,17 @@ input:focus{outline:0;border-color:var(--ok)}
         if (on && !confirm('Ban this player? They are logged out at once and cannot log back in.')) return;
         b.disabled = true; toast((await api('ban', { id: +b.dataset.ban, on: on })).msg);
       } else if (b.dataset.res) { b.disabled = true; await api('reports/' + b.dataset.res + '/resolve', {}); toast('Report resolved.'); }
+      else if (b.dataset.sdc) {
+        var why = prompt('Send this player before the Student Disciplinary Committee. In the game they must attend a hearing at the Senate Building.\n\nWhat did they do?', b.dataset.why || '');
+        if (!why || !why.trim()) return; b.disabled = true; toast((await api('sdc', { id: +b.dataset.sdc, reason: why.trim() })).msg);
+      }
+      else if (b.dataset.eop) { var eo = b.dataset.eop.split(':'); if (eo[1] === 'cancel' && !confirm('Cancel this election? Votes are voided and any winner loses the office.')) return; b.disabled = true; toast((await api('elections/' + eo[0] + '/' + eo[1], {})).msg); }
+      else if (b.dataset.dq) { var dq = b.dataset.dq.split(':'); b.disabled = true; toast((await api('elections/' + dq[0] + '/dq', { uid: +dq[1], on: dq[2] === 'true' })).msg); }
+      else if (b.dataset.delu) {
+        var typed = prompt('This permanently deletes @' + b.dataset.un + ' with their friends, messages, posts and money. It cannot be undone.\n\nType the username to confirm:');
+        if (typed == null) return; if (typed.trim().toLowerCase() !== b.dataset.un.toLowerCase()) { toast('Username did not match. Nothing was deleted.'); return; }
+        b.disabled = true; toast((await api('users/' + b.dataset.delu + '/delete', {})).msg);
+      }
       else if (b.dataset.del) { if (!confirm('Delete this post for everyone?')) return; b.disabled = true; await api('posts/' + b.dataset.del + '/delete', {}); toast('Post deleted.'); }
       else return;
       show(tab); refreshStats();
