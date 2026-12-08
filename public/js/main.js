@@ -7,7 +7,8 @@ import { createAvatar } from './avatar.js';
 import { createSim, freshState, STARTS, PALS, naira, DAYS, SEMS, clock, cls, clamp } from './sim.js';
 import { createNet } from './net.js';
 import { createPad } from './pad.js';
-import { match, setServerTime } from './matches.js';
+import { match } from './matches.js';
+import { MENUS, plevel, xpFor, mins } from './sim.js';
 
 // Vercel Web Analytics only exists on the Vercel site; elsewhere (Render, localhost) its script would 404.
 if (/\.vercel\.app$/.test(location.hostname)) inject();
@@ -69,7 +70,14 @@ const keys = {}; const joy = { x: 0, y: 0, on: false };
 let miniP = null, miniBase = null;
 
 /* ================= UI helpers ================= */
-function toast(t, k = '') { const d = document.createElement('div'); d.className = 'toast ' + k; d.textContent = t; const b = $('#toasts'); b.appendChild(d); while (b.children.length > 3) b.firstChild.remove(); setTimeout(() => d.remove(), 3700); }
+/* ---- little sounds (made in the browser, no files): a pop for gains, coins for money, a fanfare for levels ---- */
+let actx = null, sfxOn = true; try { sfxOn = localStorage.getItem('dulife_sfx') !== '0'; } catch { }
+function sfx(kind) {
+  if (!sfxOn) return; try { actx = actx || new (window.AudioContext || window.webkitAudioContext)(); } catch { return; } if (actx.state === 'suspended') actx.resume();
+  const N = { pop: [[660, 0.05]], coin: [[988, 0.06], [1319, 0.1]], level: [[523, 0.1], [659, 0.1], [784, 0.1], [1047, 0.22]], done: [[784, 0.08], [1047, 0.16]], warn: [[440, 0.12], [330, 0.16]], bad: [[220, 0.18]] }[kind] || [[600, 0.05]];
+  let t = actx.currentTime; for (const [f, d] of N) { const o = actx.createOscillator(), g = actx.createGain(); o.type = kind === 'bad' || kind === 'warn' ? 'triangle' : 'sine'; o.frequency.value = f; g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(0.12, t + 0.01); g.gain.exponentialRampToValueAtTime(0.0001, t + d); o.connect(g).connect(actx.destination); o.start(t); o.stop(t + d + 0.02); t += d * 0.9; }
+}
+function toast(t, k = '') { const d = document.createElement('div'); d.className = 'toast ' + k; d.textContent = t; if (k === 'warn') sfx('warn'); else if (k === 'ach') sfx('done'); const b = $('#toasts'); b.appendChild(d); while (b.children.length > 3) b.firstChild.remove(); setTimeout(() => d.remove(), 3700); }
 const mq = [];
 function modal(o) { mq.push(o); if (mq.length === 1) showM(); }
 function showM() {
@@ -78,7 +86,7 @@ function showM() {
   $('#mcard').innerHTML = `${o.k ? `<span class="kick">${esc(o.k)}</span>` : ''}<h2>${esc(o.t)}</h2>${o.x ? `<p>${esc(o.x)}</p>` : ''}${o.h || ''}<div class="choices">${o._ch.map((c, i) => `<button class="btn${c.cls ? ' ' + c.cls : i ? ' alt' : ''}" type="button" data-c="${i}">${esc(c.l)}</button>`).join('')}</div>`;
   $('#modal').hidden = false; o.after && o.after();
 }
-$('#mcard').addEventListener('click', e => { const b = e.target.closest('[data-c]'); if (!b) return; const o = mq.shift(); const c = o._ch[+b.dataset.c]; $('#modal').hidden = true; try { c.f && c.f(); } finally { if (sim) { sim.tidy(); refresh(); save(); } showM(); } });
+$('#mcard').addEventListener('click', e => { const b = e.target.closest('[data-c]'); if (!b) return; const o = mq.shift(); const c = o._ch[+b.dataset.c]; $('#modal').hidden = true; let keep = false; try { keep = !!c.f && c.f() === false; } finally { if (keep) mq.unshift(o); if (sim) { sim.tidy(); refresh(); save(); } showM(); } });
 function screen(h, side = false) { const s = $('#screen'); s.innerHTML = h; s.hidden = false; s.classList.toggle('side', side); s.scrollTop = 0; }
 function hideScreen() { $('#screen').hidden = true; }
 const fade = (on) => new Promise(r => { $('#fade').classList.toggle('on', on); setTimeout(r, 260); });
@@ -130,7 +138,7 @@ function updateNpcs(dt) {
 }
 
 /* ================= scenes ================= */
-const KIND = { auditorium: 'chapel', senate: 'admin', library: 'library', fcas: 'lecture', fasms: 'lecture', fahs: 'lecture', ict: 'ict', caf: 'caf', clinic: 'clinic' };
+const KIND = { auditorium: 'chapel', senate: 'admin', library: 'library', fcas: 'lecture', fasms: 'lecture', fahs: 'lecture', ict: 'ict', caf: 'caf', clinic: 'clinic', dome: 'eatery', onisasun: 'eatery', rehoboth: 'eatery', nbs: 'shop' };
 const LOCOF = { chapel: 'chapel', admin: 'admin', library: 'library', lecture: 'lecture', ict: 'ict', caf: 'caf', clinic: 'clinic', lobby: 'lobby', room: 'room' };
 function disposeInterior() { if (!inter) return; scene.remove(inter.group); inter.group.traverse(o => { if (o.geometry) o.geometry.dispose(); }); inter = null; for (const n of roomNpcs) n.av.dispose(); roomNpcs = []; }
 async function goScene(id, opt = {}) {
@@ -148,12 +156,12 @@ async function goScene(id, opt = {}) {
     let kind, o = {};
     if (parts[0] === 'lobby') { kind = 'lobby'; curBld = BUILDINGS.find(b => b.hall === parts[1]); o.hall = HALLS.find(h => h.id === parts[1])?.n; o.rooms = `Rooms ${ROOMS[0]} to ${ROOMS[ROOMS.length - 1]}`; }
     else if (parts[0] === 'room') { kind = 'room'; curBld = BUILDINGS.find(b => b.hall === parts[1]); o.seed = [...parts[2]].reduce((a, c) => a + c.charCodeAt(0), 0); o.wall = curBld.wall; }
-    else { curBld = BUILDINGS.find(b => b.id === parts[1]); kind = KIND[curBld.id]; if (kind === 'lecture') o.board = boardFor(curBld); }
+    else { curBld = BUILDINGS.find(b => b.id === parts[1]); kind = KIND[curBld.id]; if (kind === 'lecture') o.board = boardFor(curBld); if (kind === 'eatery') { o.style = curBld.id; const M = MENUS[curBld.id]; o.menu = ['MENU', M.items.slice(0, 6).map(([n, pr]) => `${n} ${naira(pr)}`).join(' · ')]; } }
     inter = buildInterior(kind, o); scene.add(inter.group);
     colliders = inter.colliders; bounds = inter.bounds;
     const sp = inter.spawn; playerPos.set(opt.at?.x ?? sp.x, 0, opt.at?.z ?? sp.z); playerRy = opt.at?.ry ?? sp.ry;
     cam.tDist = kind === 'chapel' ? 15 : kind === 'room' ? 12 : 11.5; cam.tPitch = 0.82; cam.tYaw = 0;
-    S.loc = LOCOF[kind]; S.bld = curBld?.id || null;
+    S.loc = kind === 'eatery' || kind === 'shop' ? curBld.loc : LOCOF[kind]; S.bld = curBld?.id || null;
     if (kind === 'room' && offline) spawnRoomNpcs(); else spawnExtras(kind);
   }
   if (!inter) scene.background = null;
@@ -181,6 +189,8 @@ function spawnRoomNpcs() {
 const EXTRAS = {
   lecture: () => [[2, -4.1, 0, 'idle', 0.4, 'Lecturer', 'corporate'], [-6, -1.45, Math.PI, 'study', 0], [-2.8, 0.1, Math.PI, 'study', 0.22], [5.8, -1.45, Math.PI, 'study', 0], [6.6, 1.65, Math.PI, 'study', 0.44], [2.6, 3.2, Math.PI, 'study', 0.66], [-6.4, 3.2, Math.PI, 'study', 0.66], [-1.2, 4.75, Math.PI, 'study', 0.88], [3.4, 0.1, Math.PI, 'study', 0.22]],
   library: () => [[5.5, 3.95, Math.PI, 'idle', 0, 'Librarian', 'corporate'], [5.5, -2.45, 0, 'study', 0], [1.7, 1.55, 0, 'study', 0], [5.0, 3.45, Math.PI, 'study', 0], [0.3, -2.45, 0, 'study', 0]],
+  eatery: () => [[-2, -5.6, 0, 'idle', 0, 'Server', 'casual'], [-5, 0.2, Math.PI, 'sit', 0], [2.6, -1.4, 0, 'sit', 0], [-5, 3.6, Math.PI, 'sit', 0], [6, 0.3, 0, 'sit', 0], [-1.2, 2.0, 0, 'sit', 0]],
+  shop: () => [[5.6, 2.4, 0, 'idle', 0, 'Cashier', 'casual'], [-3.6, -2, Math.PI / 2, 'idle', 0], [3.7, 0.5, -Math.PI / 2, 'idle', 0]],
   caf: () => [[-2, -6.45, 0, 'idle', 0, 'Cafeteria staff', 'casual'], [-6, -0.15, Math.PI, 'sit', 0], [3, -1.85, 0, 'sit', 0], [-6, 3.85, Math.PI, 'sit', 0], [7, 1.85, Math.PI, 'sit', 0], [-1.5, 2.15, 0, 'sit', 0], [3.0, 2.15, 0, 'sit', 0]],
   chapel: () => [[0, -6.9, 0, 'wave', 0.8, 'Chaplain', 'corporate'], ...[[-9.5, -3.5], [-7.5, -3.5], [-4.5, -2.2], [-2.5, -2.2], [3.5, -3.5], [5.5, -2.2], [8.5, -3.5], [-8.5, -0.9], [4.5, -0.9], [7.5, 0.4], [-5.5, 0.4], [2.5, 1.7]].map(([x, z]) => [x, z, Math.PI, 'sit', 0])],
   ict: () => [[-3.05, -3.3, Math.PI, 'study', 0], [1.9, -0.1, Math.PI, 'study', 0], [6.5, 3.1, Math.PI, 'study', 0], [-5.35, -0.1, Math.PI, 'study', 0]],
@@ -203,6 +213,14 @@ async function enterDoor(d) {
     if (!offline && d.hall !== acct.hall) {
       const h = HALLS.find(x => x.id === d.hall);
       toast(h && h.g !== acct.gender ? `${h.n} is a ${h.g === 'M' ? "men's" : "women's"} hall. You can't go in.` : 'You can only enter your own hall of residence.', 'bad');
+      return;
+    }
+    if (S.hour >= 22 && !S.curfewHit && d.hall === acct.hall) {
+      await goScene('lobby:' + d.hall);
+      modal({ k: "Porter's lodge", t: 'The porter is waiting', x: `"Where are you coming from by this time? Curfew was 10pm." The late book is open on his desk.`, ch: [
+        { l: 'Apologise and write your name', f: () => { sim.lateEntry('sorry'); refresh(); } },
+        { l: 'Slip him ₦1,000', f: () => { if (S.money < 1000) { toast('You do not have ₦1,000.'); sim.lateEntry('sorry'); } else sim.lateEntry('tip'); refresh(); } },
+        { l: `Sweet-talk him (Charisma ${Math.min(10, Math.floor(S.charm / 10))})`, f: () => { sim.lateEntry('talk'); refresh(); } }] });
       return;
     }
     return goScene('lobby:' + d.hall);
@@ -230,6 +248,9 @@ const ZSPOTS = (() => { const sp = ZONES.find(z => z.id === 'sports'), ct = ZONE
   bench: { id: 'bench', x: ct.x + 9.4, z: ct.z, y: 0.04, ry: -Math.PI / 2, pose: 'sit', out: { x: ct.x + 8.4, z: ct.z + 2 } }
 }; })();
 /* ---- live inter-department matches: players, ball and a scoreboard at each venue ---- */
+// the hour on screen: while an action plays, the clock moves smoothly from its start to its end
+const dispHour = () => hudAnim ? hudAnim.from.hour + (hudAnim.to.hour - hudAnim.from.hour) * Math.min(1, (performance.now() - hudAnim.t0) / hudAnim.dur) : S.hour;
+const gm = k => match(k, S.day, dispHour(), S.level * 10 + S.sem);
 const KIT = ['#2f6fde', '#d2552d', '#3f9b52', '#7b4fd6', '#e0a800', '#ef5d8c', '#1fa2a8', '#a85f00', '#222a35', '#c9c9c9'];
 const kitOf = code => KIT[[...code].reduce((a, c) => a * 31 + c.charCodeAt(0), 7) % KIT.length];
 const VENUE = (() => { const sp = ZONES.find(z => z.id === 'sports'), ct = ZONES.find(z => z.id === 'court'); return {
@@ -248,7 +269,7 @@ function scoreBoard(k) {
 function drawBoard(st, m) {
   const key = m.live ? `${m.a}${m.score}${m.clock}` : `${m.a}${m.b}${m.soon}`; if (key === st.key) return; st.key = key;
   const g = st.cv.getContext('2d'); g.fillStyle = '#10261c'; g.fillRect(0, 0, 512, 128); g.strokeStyle = '#ffc22e'; g.lineWidth = 6; g.strokeRect(3, 3, 506, 122);
-  g.textAlign = 'center'; g.fillStyle = m.live ? '#ff5a4e' : '#9fd4b0'; g.font = '800 26px Nunito, sans-serif'; g.fillText(m.live ? `LIVE · ${m.clock}` : `NEXT MATCH · ${m.soon.toUpperCase()}`, 256, 38);
+  g.textAlign = 'center'; g.fillStyle = m.live ? '#ff5a4e' : '#9fd4b0'; g.font = '800 26px Nunito, sans-serif'; g.fillText(m.live ? `LIVE · ${m.clock}` : `NEXT · ${m.when.toUpperCase()}`, 256, 38);
   g.font = '900 52px Nunito, sans-serif'; g.fillStyle = '#fff'; g.fillText(m.live ? `${m.a}  ${m.score[0]} – ${m.score[1]}  ${m.b}` : `${m.a}  vs  ${m.b}`, 256, 104);
   st.tex.needsUpdate = true;
 }
@@ -268,7 +289,7 @@ let matchT = 0;
 function updateMatches(dt, now) {
   for (const k of ['football', 'basketball']) {
     const v = VENUE[k], st = scoreBoard(k), near = Math.hypot(playerPos.x - v.cx, playerPos.z - v.cz) < 110;
-    if (now - matchT > 400) { const m = match(k); st.m = m; drawBoard(st, m);
+    if (now - matchT > 400) { const m = gm(k); st.m = m; drawBoard(st, m);
       const sc = m.live ? m.score.join('-') : null;
       if (m.live && near && st.last != null && sc !== st.last) { if (k === 'football') { const tm = m.score[0] > +st.last.split('-')[0] ? m.a : m.b; toast(`GOAL for ${tm}! ${m.a} ${m.score[0]} – ${m.score[1]} ${m.b}`, 'good'); st.btx = v.cx + (tm === m.a ? 1 : -1) * (v.hw + 1); st.btz = v.cz; st.bt = now + 1800; } }
       if (!m.live && st.last != null && st.m0?.live && near) toast(`Full time: ${st.m0.a} ${st.m0.score[0]} – ${st.m0.score[1]} ${st.m0.b}`);
@@ -293,6 +314,7 @@ function updateMatches(dt, now) {
   if (now - matchT > 400) matchT = now;
 }
 let actSpeed = 0; // leg speed for animations while an action moves you around (running, dribbling)
+let idleAcc = 0;
 function hotFor(a) {
   if (!a.spot) return null;
   if (!inter) return sceneId === 'campus' ? ZSPOTS[a.spot] || null : null;
@@ -300,9 +322,21 @@ function hotFor(a) {
   return inter.hot.find(h => h.id === id) || inter.hot.find(h => h.id.startsWith(a.spot));
 }
 function waitArrive() { return new Promise(r => { const t0 = performance.now(); const chk = () => { if (!path || performance.now() - t0 > 15000) { path = null; r(); } else requestAnimationFrame(chk); }; chk(); }); }
+function orderMenu(a) {
+  const M = MENUS[a.order], q = M.items.map(() => 0);
+  const total = () => M.items.reduce((t, it, i) => t + it[1] * q[i], 0), food = () => M.items.reduce((t, it, i) => t + (it[2].food || 0) * q[i], 0);
+  const body = () => `<div class="order">${M.items.map((it, i) => `<div class="oi"><div><b>${esc(it[0])}</b><span>${naira(it[1])}${it[2].food ? ` · +${it[2].food} food` : ''}${it[2].vibes ? ` · +${it[2].vibes} vibes` : ''}</span></div><div class="qty"><button class="btn sm alt" type="button" data-m="${i}" aria-label="One less">−</button><em>${q[i]}</em><button class="btn sm" type="button" data-p="${i}" aria-label="One more">+</button></div></div>`).join('')}</div><p class="otot">Total <b>${naira(total())}</b> · You have ${naira(S.money)}${!M.shop && food() + S.food > 125 ? ' · <span class="warnt">That is more than you can finish</span>' : ''}</p>`;
+  modal({ k: M.n, t: M.shop ? 'Fill your basket' : 'What will you eat?', h: `<div id="ordB">${body()}</div>`, ch: [{ l: M.shop ? 'Pay at the till' : 'Order and eat', keep: true, f: () => {
+      const n = q.reduce((x, y) => x + y, 0); if (!n) { toast('Pick something first.'); return false; } if (total() > S.money) { toast('Not enough money.'); return false; }
+      const go = sim.orderAct(a.order, q.map((v, i) => [i, v])); let tries = 0;
+      const run = () => { if ((!$('#modal').hidden || busy) && tries++ < 100) return setTimeout(run, 200); runAction(go); }; setTimeout(run, 60);
+    } }, { l: 'Cancel' }],
+    after: () => { const b = $('#ordB'); b.innerHTML = body(); b.onclick = e => { const p = e.target.closest('[data-p]'), m = e.target.closest('[data-m]'); if (p) q[+p.dataset.p] = Math.min(9, q[+p.dataset.p] + 1); else if (m) q[+m.dataset.m] = Math.max(0, q[+m.dataset.m] - 1); else return; sfx('pop'); b.innerHTML = body(); }; } });
+}
 async function runAction(a) {
   if (busy || !$('#modal').hidden) return;
   const why = sim.reqOf(a); if (why) { toast(why); return; }
+  if (a.order) { orderMenu(a); return; }
   busy = true;
   try {
     const h = hotFor(a);
@@ -320,12 +354,15 @@ async function runAction(a) {
       sim.doAct(a);
     } else {
       setAnim(a.pose || 'idle');
-      // moving actions (football, jogging, basketball) last longer so you can watch yourself play
-      const dur = (a.move ? 6.5 : clamp(1.1 + a.h * 0.8, 1.1, 3.6)) * 1000; $('#progT').textContent = a.l + '…'; $('#prog').hidden = false; const pb = $('#progB');
+      // moving actions (football, jogging, basketball) last longer so you can watch yourself play.
+      // The result is worked out now, and the bars and clock move smoothly towards it while you do it.
+      const dur = (a.move ? 6.5 : a.live ? clamp(2.5 + a.h * 2.5, 3, 6) : clamp(1.4 + a.h * 1.4, 1.4, 4.5)) * 1000; $('#progT').textContent = a.l + '…'; $('#prog').hidden = false; const pb = $('#progB');
+      const from = hudSnap(), h0 = S.hour; const d = sim.doAct(a); hudAnim = { from, to: hudSnap(), t0: performance.now(), dur };
       const c = { x: playerPos.x, z: playerPos.z }, Rm = a.move || 0, w = Rm ? 5.5 / Rm : 0;
       if (Rm) actSpeed = 6;
       await new Promise(r => { const t0 = performance.now(); const step = () => {
-        const el = (performance.now() - t0) / 1000, p = Math.min(1, el * 1000 / dur); pb.style.width = p * 100 + '%';
+        const el = (performance.now() - t0) / 1000, p = Math.min(1, el * 1000 / dur); pb.style.width = p * 100 + '%'; updateNeeds();
+        if (a.live) { const m = match(a.live, S.day, h0 + (S.hour - h0) * p, S.level * 10 + S.sem); if (m.live) $('#progT').textContent = `${m.a} ${m.score[0]} – ${m.score[1]} ${m.b} · ${m.clock}`; }
         if (Rm) { // run a loop: spiral out from the centre, then go round
           const rad = Rm * Math.min(1, el / 0.8), th = el * w;
           playerPos.x = c.x + rad * Math.sin(th); playerPos.z = c.z + rad * Math.cos(th);
@@ -333,7 +370,7 @@ async function runAction(a) {
         }
         if (p < 1) requestAnimationFrame(step); else r(); }; step(); });
       actSpeed = 0;
-      $('#prog').hidden = true; const d = sim.doAct(a); pops(d);
+      $('#prog').hidden = true; hudAnim = null; pops(d); if (d && Object.values(d).some(v => v > 0)) sfx(d.money > 0 ? 'coin' : 'pop');
       if (h?.out) { playerPos.set(h.out.x, 0, h.out.z); }
       else if (a.pose === 'sleep' || (playerPos.y > 0.2)) { playerPos.y = 0; playerPos.z += 1.2; }
       setAnim('idle');
@@ -345,12 +382,30 @@ async function runAction(a) {
 function refresh() {
   if (!sim || !playing) return;
   const n = [['energy', 'Energy', '#ffc22e'], ['food', 'Food', '#ff8a3d'], ['vibes', 'Vibes', '#ef5d8c'], ['spirit', 'Spirit', '#8fd0f2'], ['hygiene', 'Hygiene', '#2fbfa8']];
-  $('#hudL').innerHTML = `<div class="me">${avChip(acct.look, acct.name).replace('span', 'span').replace('class="av', 'class="av')}<div><b>${esc(acct.name)}</b><span>${S.level}L · ${esc(DEPTS[acct.dept].n)}</span></div></div>
-  <div class="needs">${n.map(([k, l, c]) => `<div class="need${S[k] < 25 ? ' low' : ''}"><span>${l}</span><div class="bar"><i style="width:${Math.round(S[k])}%;background:${c}"></i></div><em>${Math.round(S[k])}</em></div>`).join('')}</div>`;
-  $('#time').innerHTML = `<b>${SEMS[S.sem]} semester · Week ${sim.week()} · ${DAYS[sim.dow()]} ${clock(S.hour)}</b><span>${sim.phase()} · ${placeName()}</span>`;
+  const key = acct.id + acct.name;
+  if ($('#hudL').dataset.k !== key) {
+    $('#hudL').dataset.k = key;
+    $('#hudL').innerHTML = `<div class="me">${avChip(acct.look, acct.name)}<div><b>${esc(acct.name)}</b><span id="hudSub"></span></div><button class="lvchip" id="lvChip" type="button" aria-label="Open your profile"><b id="lvN"></b><i><u id="lvB"></u></i></button></div>
+    <div class="needs">${n.map(([k, l, c]) => `<div class="need" data-k="${k}"><span>${l}</span><div class="bar"><i style="background:${c}"></i></div><em></em></div>`).join('')}</div>`;
+    $('#lvChip').onclick = () => pad.open('me');
+  }
+  const L = plevel(S.xp); $('#hudSub').textContent = `${S.level}L · ${DEPTS[acct.dept].n}`; $('#lvN').textContent = 'Lv ' + L; $('#lvB').style.width = Math.round(100 * (S.xp - xpFor(L)) / (xpFor(L + 1) - xpFor(L))) + '%';
+  updateNeeds();
   $('#figs').innerHTML = `<div><span>Money</span><b>${naira(S.money)}</b></div><div><span>CGPA</span><b>${sim.cg()}</b></div><div class="${S.disc < 50 ? 'warn' : ''}"><span>${innerWidth < 560 ? 'Disc.' : 'Discipline'}</span><b>${Math.round(S.disc)}</b></div>`;
   const h = sim.hint(); const hb = $('#hint'); hb.hidden = !h; hb.textContent = h;
   renderPlace(); renderPrompt();
+}
+// The five need bars and the clock. While an action runs they move smoothly from the old values to the new ones.
+let hudAnim = null;
+const hudSnap = () => ({ energy: S.energy, food: S.food, vibes: S.vibes, spirit: S.spirit, hygiene: S.hygiene, hour: S.hour });
+function updateNeeds() {
+  if (!sim || !playing) return;
+  let v = S;
+  if (hudAnim) { const p = Math.min(1, (performance.now() - hudAnim.t0) / hudAnim.dur), e = p < 0.5 ? 2 * p * p : 1 - (-2 * p + 2) ** 2 / 2; v = {}; for (const k in hudAnim.to) v[k] = hudAnim.from[k] + (hudAnim.to[k] - hudAnim.from[k]) * e; }
+  $('#hudL').classList.toggle('anim', !!hudAnim);
+  for (const el of document.querySelectorAll('#hudL .need')) { const k = el.dataset.k, x = Math.round(v[k]); el.classList.toggle('low', x < 25); el.querySelector('i').style.width = Math.max(0, Math.min(100, v[k])) + '%'; el.querySelector('em').textContent = x; }
+  const h = hudAnim ? v.hour : S.hour; const day = h >= 24 ? (sim.dow() + 1) % 7 : sim.dow();
+  $('#time').innerHTML = `<b>${SEMS[S.sem]} semester · Week ${sim.week()} · ${DAYS[hudAnim ? day : sim.dow()]} ${clock(h)}</b><span>${sim.phase()} · ${placeName()}</span>`;
 }
 function placeName() {
   if (sceneId === 'campus') return zoneNow ? zoneNow.n : 'On campus';
@@ -359,8 +414,8 @@ function placeName() {
   return curBld?.n || '';
 }
 // ---- activity list: clean, grouped, with icons (what you can do here) ----
-const PICON = { room: '🛏️', lobby: '🏠', lecture: '🎓', library: '📚', caf: '🍛', chapel: '⛪', ict: '💻', admin: '🏛️', clinic: '🏥', sports: '⚽', court: '🏀', market: '🛍️' };
-const AICON = [[/^take your bath/i, '🚿'], [/toilet/i, '🚽'], [/wash .*clothes|dry cleaner|plates/i, '🧺'], [/sleep|stay the night/i, '🛏️'], [/nap|sick bay|rest in/i, '😴'],
+const PICON = { dome: '🍚', onisasun: '🍗', rehoboth: '🍽️', nbs: '🛒', room: '🛏️', lobby: '🏠', lecture: '🎓', library: '📚', caf: '🍛', chapel: '⛪', ict: '💻', admin: '🏛️', clinic: '🏥', sports: '⚽', court: '🏀', market: '🛍️' };
+const AICON = [[/dance|rehearse|talent/i, '💃'], [/order food|eat at/i, '🍽️'], [/basket and shop|shop at|browse/i, '🛒'], [/garri|cornflakes|biscuits/i, '🥣'], [/lounge|ac\b/i, '🛋️'], [/^take your bath/i, '🚿'], [/toilet/i, '🚽'], [/wash .*clothes|dry cleaner|plates/i, '🧺'], [/sleep|stay the night/i, '🛏️'], [/nap|sick bay|rest in/i, '😴'],
   [/football/i, '⚽'], [/jog|track/i, '🏃'], [/basketball|shooting/i, '🏀'], [/stands|bench|watch/i, '🍿'], [/exercise|gym/i, '💪'],
   [/exam|test/i, '📝'], [/lecture|questions/i, '🎓'], [/tutor|assignments/i, '🧑‍🏫'], [/read|study|handouts|photocopy/i, '📖'], [/project/i, '📐'],
   [/code|freelance|gig|siwes|movies|wi-fi/i, '💻'], [/chapel|service|prayer|chaplain/i, '🙏'], [/choir/i, '🎵'], [/call home/i, '☎️'], [/bursary|undertaking|transcript/i, '🗂️'],
@@ -501,8 +556,12 @@ const hooks = {
   transcript,
   results: (rows, gpa, next) => showResults(rows, gpa, next),
   graduate: () => showGraduation(),
-  match: k => match(k),
+  match: (k, hour) => match(k, S.day, hour ?? S.hour, S.level * 10 + S.sem),
   later: f => setTimeout(f, 80),
+  online: () => !offline && net.isOpen?.() !== false,
+  sfx: k => sfx(k),
+  levelUp: L => { sfx('level'); setTimeout(() => modal({ k: 'Level up', t: `You are now level ${L}!`, x: `Keep going: every activity, class and challenge earns XP. Level rewards land in your cash.` }), 400); },
+  curfew: p => setTimeout(() => modal({ k: 'Campus security', t: 'Caught after curfew', x: `"Where are you going by this time?" Security took your name and walked you back to your hall. Discipline −${p}. Keep breaking curfew and the SDC will hear about it.`, ch: [{ l: 'Walk back to your hall', f: () => { if (sceneId !== 'lobby:' + acct.hall && !sceneId.startsWith('room:')) goScene('lobby:' + acct.hall); } }] }), 120),
   sdcDone: () => { if (!offline) { acct.sdc = ''; net.api('sdc/done', {}).catch(() => { }); } }
 };
 function setOutfit(o) { S.outfit = o; acct.look = { ...acct.look, outfit: o }; const p = playerPos.clone(); makePlayer(); playerPos.copy(p); if (!offline) net.api('look', { look: acct.look }, 'PUT').catch(() => { }); sim.note(`Changed into ${o} wear.`); }
@@ -622,7 +681,7 @@ function transcript() {
   modal({ k: 'Records office', t: 'Your transcript', h: rows ? `<div style="overflow-x:auto"><table class="res"><thead><tr><th>Semester</th><th class="n">GPA</th><th>Grades</th></tr></thead><tbody>${rows}</tbody></table></div><p><b>CGPA ${sim.cg()}</b> · ${cls(sim.cgNum())}</p>` : '<p>No results yet. Your first exams are in week 4.</p>' });
 }
 function copy(t) { const ok = () => toast('Copied. Paste it anywhere.', 'good'); try { navigator.clipboard.writeText(t).then(ok, () => modal({ t: 'Copy this', h: `<textarea readonly>${esc(t)}</textarea>` })); } catch { modal({ t: 'Copy this', h: `<textarea readonly>${esc(t)}</textarea>` }); } }
-const HOW = '<ul style="margin:0 0 14px;padding-left:20px;display:grid;gap:5px"><li>Move with WASD or the arrow keys (hold Shift to run), or tap the ground. On a tablet, use the joystick.</li><li>Drag to turn the camera, scroll or pinch to zoom. Walk up to a door and press E or tap Enter.</li><li>Inside, pick an action from the panel, or tap the white bubbles over things (your bed, the toilet, the stands) to see what you can do with them.</li><li>Keep clean: take your bath, use the toilet and wash your clothes in your room’s bathroom. If you smell, people keep their distance.</li><li>Keep Energy, Food, Vibes and Spirit up. Wear corporate to lectures and exams.</li><li>Attendance under 75% bars you from exams. The test is Friday of week 2; exams are week 4 at 9am.</li><li>Curfew is 10pm and chapel is Wednesday 10am and Sunday 8am. Phones are banned, but your DU Pad is allowed.</li><li>Open your Pad (P, or the yellow Pad button) for Messages, People, your DU Wallet, Buzz, Hustle, your Portal results and Settings.</li><li>Your allowance lands every Monday. Your DU Wallet gets a weekly credit you can send to friends or cash out. Open Hustle on your Pad for every way to make more money.</li><li>You can only enter your own hall. Men and women live in separate halls.</li><li>Tap other students to see their profile, add friends, message them, or (18+) ask them out. Standing close? Play football or basketball together, dance, gist or study together.</li><li>Skills (Hustle, Charisma, Dancing, Sports, Leadership, Tech) grow from 0 to 10 as you do related things. Check them in your Portal.</li><li>With the right skills you can run for SRC or your department’s excos in the Elections app. Every player gets one vote.</li><li>Inter-department matches are live all day: football on the hour, basketball at half past. Watch from the stands or the court bench.</li><li>Break rules too often and the Student Disciplinary Committee (SDC) will summon you to the Senate Building.</li></ul>';
+const HOW = '<ul style="margin:0 0 14px;padding-left:20px;display:grid;gap:5px"><li>Move with WASD or the arrow keys (hold Shift to run), or tap the ground. On a tablet, use the joystick.</li><li>Drag to turn the camera, scroll or pinch to zoom. Walk up to a door and press E or tap Enter. Open the Map and tap Go to walk anywhere (long trips you jog).</li><li>Inside, pick an action from the panel, or tap the white bubbles over things (your bed, the toilet, the stands) to see what you can do with them.</li><li>Keep clean: take your bath, use the toilet and wash your clothes in your room’s bathroom. If you smell, people keep their distance.</li><li>Keep Energy, Food, Vibes and Spirit up. Wear corporate to lectures and exams.</li><li>Attendance under 75% bars you from exams. The test is Friday of week 2; exams are week 4 at 9am.</li><li>Classes run on a timetable (see your Portal). Be seated before the lecturer starts: late students are marked down.</li><li>Chapel is compulsory on Friday, 12pm to 1:30pm. Sunday 8am service is optional.</li><li>Curfew is 10pm. Campus security patrols after that, and the porter writes late-comers in the late book. Phones are banned, but your DU Pad is allowed.</li><li>Eat cheap at the Dome, well at Onisasun, or like a big boy at Rehoboth. Stock up on soap, detergent and provisions at New Breed Supermarket.</li><li>Your Profile (tap your level badge) has daily and weekly challenges, your skills and the top students. Come back every day for your streak reward.</li><li>Open your Pad (P, or the yellow Pad button) for Messages, People, your DU Wallet, Buzz, Hustle, your Portal results and Settings.</li><li>Your allowance lands every Monday. Your DU Wallet gets a weekly credit you can send to friends or cash out. Open Hustle on your Pad for every way to make more money.</li><li>You can only enter your own hall. Men and women live in separate halls.</li><li>Tap other students to see their profile, add friends, message them, or (18+) ask them out. Standing close? Play football or basketball together, dance, gist or study together.</li><li>Skills (Hustle, Charisma, Dancing, Sports, Leadership, Tech) grow from 0 to 10 as you do related things. Check them in your Portal.</li><li>With the right skills you can run for SRC or your department’s excos in the Elections app. Every player gets one vote.</li><li>Inter-department matches are live all day: football on the hour, basketball at half past. Watch from the stands or the court bench.</li><li>Break rules too often and the Student Disciplinary Committee (SDC) will summon you to the Senate Building.</li></ul>';
 function menu() {
   modal({ k: 'Menu', t: 'Paused', ch: [{ l: 'Resume' }, { l: 'Open my Pad', f: () => pad.open() }, { l: 'How to play', f: () => modal({ k: 'Guide', t: 'How to play', h: HOW }) }, { l: 'Settings', f: () => pad.open('set') }, { l: offline ? 'Start a new life' : 'Log out', cls: 'red', f: logout }] });
 }
@@ -632,14 +691,14 @@ function install() { if (dip) { dip.prompt(); dip.userChoice.finally(() => dip =
 /* ================= map ================= */
 function bigMap() {
   const places = [...campus.doors].sort((a, b) => a.n.localeCompare(b.n));
-  modal({ k: 'Campus map', t: 'Where to?', h: `<div id="bigmap"><canvas id="bm" width="760" height="700"></canvas></div><div class="places">${places.map((d, i) => `<div><span>${esc(d.n)}</span><span style="display:flex;gap:6px"><button class="btn sm alt" type="button" data-w="${i}">Walk</button><button class="btn sm" type="button" data-k="${i}">Keke ₦200</button></span></div>`).join('')}</div>`, ok: 'Close',
+  modal({ k: 'Campus map', t: 'Where to?', h: `<div id="bigmap"><canvas id="bm" width="760" height="700"></canvas></div><div class="places">${places.map((d, i) => `<div><span>${esc(d.n)}</span><span style="display:flex;gap:6px"><button class="btn sm" type="button" data-w="${i}">Go</button></span></div>`).join('')}</div>`, ok: 'Close',
     after: () => {
       const c = $('#bm'); const P = drawMinimap(c, campus.doors); const g = c.getContext('2d');
       g.font = '700 15px Nunito'; g.textAlign = 'center';
       for (const b of BUILDINGS) { const [x, y] = P(b.x, b.z); const n = b.hall ? HALLS.find(h => h.id === b.hall).n : b.n.replace('Faculty of ', '').replace(' & ', ' & '); g.fillStyle = 'rgba(15,30,24,.85)'; const w = g.measureText(n).width + 12; g.fillRect(x - w / 2, y - 10, w, 20); g.fillStyle = '#fff'; g.fillText(n, x, y + 5); }
       for (const z of ZONES) { const [x, y] = P(z.x, z.z); const w = g.measureText(z.n).width + 12; g.fillStyle = 'rgba(255,194,46,.95)'; g.fillRect(x - w / 2, y - 10, w, 20); g.fillStyle = '#1d1a16'; g.fillText(z.n, x, y + 5); }
       if (sceneId === 'campus') { const [x, y] = P(playerPos.x, playerPos.z); g.fillStyle = '#ffc22e'; g.beginPath(); g.arc(x, y, 8, 0, 7); g.fill(); g.strokeStyle = '#1d1a16'; g.lineWidth = 3; g.stroke(); }
-      $('#mcard').querySelectorAll('[data-w]').forEach(b => b.onclick = () => { const d = places[+b.dataset.w]; mq.shift(); $('#modal').hidden = true; showM(); if (sceneId !== 'campus') { toast('Leave this building first.'); return; } path = route([playerPos.x, playerPos.z], [d.x, d.z]); });
+      $('#mcard').querySelectorAll('[data-w]').forEach(b => b.onclick = () => { const d = places[+b.dataset.w]; mq.shift(); $('#modal').hidden = true; showM(); goTowards(d); });
       $('#mcard').querySelectorAll('[data-k]').forEach(b => b.onclick = async () => { const d = places[+b.dataset.k]; mq.shift(); $('#modal').hidden = true; showM(); if (S.money < 200) { toast('Not enough money for a keke.'); return; } S.money -= 200; sim.passTime(0.15); if (sceneId !== 'campus') await goScene('campus', { door: d }); else { await fade(true); playerPos.set(d.x, 0, d.z); const zz = d.zone && ZONES.find(z => z.id === d.id);
       // face the middle of the things you can use there (pitch, track, stands...) so their bubbles are all in view
       let fx = zz?.x, fz = zz?.z; if (zz) { const pts = Object.values(ZSPOTS).map(q => q.chipAt || q).filter(q => Math.abs(q.x - zz.x) < zz.w / 2 + 8 && Math.abs(q.z - zz.z) < zz.d / 2 + 8); if (pts.length) { fx = pts.reduce((a, q) => a + q.x, 0) / pts.length; fz = pts.reduce((a, q) => a + q.z, 0) / pts.length; } }
@@ -647,6 +706,13 @@ function bigMap() {
     } });
 }
 $('#bMap').onclick = () => playing && bigMap(); $('#mini').onclick = () => playing && bigMap(); $('#bMenu').onclick = () => playing && menu();
+// Walk (or jog, for long trips) to a place; from inside a building you step outside first.
+async function goTowards(d) {
+  if (busy) { toast('Finish what you are doing first.'); return; }
+  if (sceneId !== 'campus') { if (sceneId.startsWith('room:')) await goScene('lobby:' + sceneId.split(':')[1], { at: { x: 5.4, z: -3.8, ry: 0 } }); await exitInterior(); }
+  path = route([playerPos.x, playerPos.z], [d.x, d.z]); const far = Math.hypot(d.x - playerPos.x, d.z - playerPos.z) > 40;
+  path.run = far; toast(`${far ? 'Jogging' : 'Walking'} to ${d.n}`);
+}
 function drawMini() {
   const c = $('#mini'), g = c.getContext('2d');
   if (!miniBase) { miniBase = document.createElement('canvas'); miniBase.width = c.width; miniBase.height = c.height; miniP = drawMinimap(miniBase, campus.doors); }
@@ -699,12 +765,11 @@ const pad = createPad({
   pals: () => PALS.map(p => ({ n: p.n, r: p.r, f: Math.round(S.pals[p.id]) })),
   changed: force => { refresh(); save(force); }, quality: () => quality,
   toggleQuality: () => { quality = quality === 'high' ? 'fast' : 'high'; try { localStorage.setItem(QKEY, quality); } catch { } applyQuality(); },
-  match: k => match(k), saveNow: () => offline ? Promise.resolve() : net.api('state', { state: S }, 'PUT'),
+  match: k => match(k, S.day, S.hour, S.level * 10 + S.sem), track: k => { sim.track(k); save(); }, claim: id => { const e = sim.claim(id); if (!e) { sfx('coin'); save(true); } return e; }, sfxOn: () => sfxOn, toggleSfx: () => { sfxOn = !sfxOn; try { localStorage.setItem('dulife_sfx', sfxOn ? '1' : '0'); } catch { } }, saveNow: () => offline ? Promise.resolve() : net.api('state', { state: S }, 'PUT'),
   how: () => modal({ k: 'Guide', t: 'How to play', h: HOW }), logout: () => logout(), walletStipend: () => WALLET_STIPEND,
   goTo: id => {
     const d = id === 'hall' ? campus.doors.find(x => x.hall === acct.hall) : campus.doors.find(x => x.id === id);
-    if (!d) return; if (sceneId !== 'campus') { toast(`Leave this building first, then tap Go again. Or take a keke from the Map.`); return; }
-    path = route([playerPos.x, playerPos.z], [d.x, d.z]); toast(`Walking to ${d.n}`);
+    if (!d) return; goTowards(d);
   }
 });
 function logout() {
@@ -717,7 +782,7 @@ async function claimMoney() {
 }
 $('#bPad').onclick = () => { if (!playing) return; if (pad.isOpen()) pad.close(); else pad.open(); };
 function chatLine(name, text, sys) { const l = $('#chatlog'); const d = document.createElement('div'); d.className = sys ? 'sys' : ''; d.innerHTML = sys ? esc(text) : `<b>${esc(name)}:</b> ${esc(text)}`; l.appendChild(d); while (l.children.length > 60) l.firstChild.remove(); l.scrollTop = 1e6; }
-$('#chatin').addEventListener('keydown', e => { e.stopPropagation(); if (e.key === 'Enter') { const t = e.target.value.trim(); if (t) { if (offline) { player.say(t); chatLine(acct.name, t); } else net.send({ t: 'chat', text: t }); } e.target.value = ''; e.target.blur(); } if (e.key === 'Escape') e.target.blur(); });
+$('#chatin').addEventListener('keydown', e => { e.stopPropagation(); if (e.key === 'Enter') { const t = e.target.value.trim(); if (t) { if (offline) { player.say(t); chatLine(acct.name, t); } else { net.send({ t: 'chat', text: t }); sim?.track('chat'); } } e.target.value = ''; e.target.blur(); } if (e.key === 'Escape') e.target.blur(); });
 function emote(e) { if (busy) return; setAnim(e); net.send({ t: 'emote', e }); setTimeout(() => { if (curAnim === e) setAnim('idle'); }, 3000); }
 $('#bWave').onclick = () => emote('wave'); $('#bDance').onclick = () => emote('dance');
 
@@ -749,7 +814,7 @@ net.on('sess', m => {
   if (!tog) {
     // meet in the middle (or on the court / pitch for ball games)
     let cx = playerPos.x, cz = playerPos.z;
-    if (s.act === 'ball') { const v = ZSPOTS[s.game === 'basketball' ? 'court' : 'pitch']; if (Math.hypot(v.x - cx, v.z - cz) < 45) { const busyPitch = s.game === 'football' && match('football')?.live; cx = v.x + (s.game === 'basketball' ? 0 : busyPitch ? -VENUE.football.hw + 4 : 8); cz = v.z + (busyPitch ? VENUE.football.hd - 3 : 0); } }
+    if (s.act === 'ball') { const v = ZSPOTS[s.game === 'basketball' ? 'court' : 'pitch']; if (Math.hypot(v.x - cx, v.z - cz) < 45) { const busyPitch = s.game === 'football' && gm('football')?.live; cx = v.x + (s.game === 'basketball' ? 0 : busyPitch ? -VENUE.football.hw + 4 : 8); cz = v.z + (busyPitch ? VENUE.football.hd - 3 : 0); } }
     else { const o = s.players.map(p => remotes.get(p.id)).filter(Boolean); for (const r of o) { cx += r.x; cz += r.z; } cx /= o.length + 1; cz /= o.length + 1; }
     path = null; busy = true; tog = { s, cx, cz, t0: performance.now(), ends: performance.now() + s.left };
   } else { tog.s = s; tog.ends = performance.now() + s.left; }
@@ -802,7 +867,7 @@ net.on('money', () => claimMoney());
 net.on('notice', m => {
   const n = m.from?.name;
   if (m.kind === 'friendReq') toast(`${n} sent you a friend request.`, 'good');
-  if (m.kind === 'friendOk') toast(`${n} accepted your friend request.`, 'good');
+  if (m.kind === 'friendOk') { toast(`${n} accepted your friend request.`, 'good'); sim?.track('friend'); }
   if (m.kind === 'dateReq') modal({ k: '♥ Someone likes you', t: `${n} asked you out`, x: 'Say yes and you become a couple on campus. Your names show a heart to everyone.', ch: [{ l: 'Say yes', cls: 'pink', f: () => net.api('date', { to: m.from.id }).then(x => { toast(x.msg, 'love'); loadSocial(); }, e => toast(e.message, 'bad')) }, { l: 'Not now', f: () => net.api('date/end', { to: m.from.id }).catch(() => { }) }] });
   if (m.kind === 'dateOk') toast(`${n} said yes! You are now a couple.`, 'love');
   if (m.kind === 'dateEnd') toast(`${n} ended the relationship.`, 'bad');
@@ -832,7 +897,7 @@ addEventListener('keydown', e => {
   if (!playing) return;
   if (e.code === 'KeyE') interact();
   if (e.code === 'KeyM') bigMap();
-  if (e.code === 'Escape') { if (!$('#modal').hidden) return; if (!$('#omenu').hidden) { $('#omenu').hidden = true; return; } if (pad.isOpen()) pad.close(); else menu(); }
+  if (e.code === 'Escape') { if (!$('#modal').hidden) { const o = mq[0], i = o?._ch?.findIndex(c => /^(Cancel|Close|Not now)$/.test(c.l)); if (i >= 0) $('#mcard').querySelector(`[data-c="${i}"]`)?.click(); return; } if (!$('#omenu').hidden) { $('#omenu').hidden = true; return; } if (pad.isOpen()) pad.close(); else menu(); }
   if (e.code === 'KeyP' || e.code === 'Tab') { e.preventDefault(); if (pad.isOpen()) pad.close(); else pad.open(); }
   if (e.code === 'Enter' && !$('#chat').hidden) { e.preventDefault(); $('#chatin').focus(); }
 });
@@ -871,8 +936,8 @@ if (touch) {
 
 /* ================= physics helpers ================= */
 /* ---- pathfinding: walk around furniture and walls instead of through them ---- */
-function findPath(sx, sz, tx, tz) {
-  const cell = inter ? 0.25 : 0.5, R = 0.42, pad = inter ? 0 : 14;
+function findPath(sx, sz, tx, tz, R = 0.42) {
+  const cell = inter ? 0.25 : 0.5, pad = inter ? 0 : 14;
   const minX = Math.max(bounds.minX, Math.min(sx, tx) - pad), maxX = Math.min(bounds.maxX, Math.max(sx, tx) + pad);
   const minZ = Math.max(bounds.minZ, Math.min(sz, tz) - pad), maxZ = Math.min(bounds.maxZ, Math.max(sz, tz) + pad);
   const W = Math.floor((maxX - minX) / cell) + 1, H = Math.floor((maxZ - minZ) / cell) + 1;
@@ -913,7 +978,12 @@ function findPath(sx, sz, tx, tz) {
 }
 // Walk somewhere along a real path. `act` lets an action's walk move the player even while busy.
 function walkPath(tx, tz, act) {
-  const pts = findPath(playerPos.x, playerPos.z, tx, tz);
+  let pts = findPath(playerPos.x, playerPos.z, tx, tz) || findPath(playerPos.x, playerPos.z, tx, tz, 0.3) || findPath(playerPos.x, playerPos.z, tx, tz, 0.2);
+  if (!pts && act) { // last resort inside a room: through the bathroom doorway, never through the wall
+    const inn = inter?.inner; pts = [];
+    if (inn) { const nowIn = playerPos.x < inn.line, tgtIn = tx < inn.line; if (nowIn !== tgtIn) for (const q of nowIn ? [inn.in, inn.out] : [inn.out, inn.in]) pts.push({ x: q.x, z: q.z, ghost: true }); }
+    pts.push({ x: tx, z: tz, ghost: true });
+  }
   path = pts && pts.length ? pts.map(q => ({ x: q.x, z: q.z, ghost: q.ghost })) : [{ x: tx, z: tz }];
   path.act = !!act; return path;
 }
@@ -977,7 +1047,7 @@ function frame(now) {
     const manual = Math.hypot(ix, iy) > 0.15 && $('#modal').hidden && !busy;
     let mx = 0, mz = 0, speed = 0, ghost = false;
     if (manual) { path = null; const l = Math.min(1, Math.hypot(ix, iy)); const fx = -Math.sin(cam.yaw), fz = -Math.cos(cam.yaw), rx = Math.cos(cam.yaw), rz = -Math.sin(cam.yaw); mx = fx * iy + rx * ix; mz = fz * iy + rz * ix; const m = Math.hypot(mx, mz); mx /= m; mz /= m; speed = (keys.ShiftLeft || keys.ShiftRight || l > 0.95 && joy.on ? 9 : 5.2) * (joy.on ? Math.max(0.5, l) : 1); }
-    else if (path && path.length) { const tg = path[0]; const dx = tg.x - playerPos.x, dz = tg.z - playerPos.z, d = Math.hypot(dx, dz); ghost = tg.ghost; if (d < 0.45) { path.shift(); if (!path.length) path = null; } else { mx = dx / d; mz = dz / d; speed = d > 20 && !inter ? 8 : 5.2; } }
+    else if (path && path.length) { const tg = path[0]; const dx = tg.x - playerPos.x, dz = tg.z - playerPos.z, d = Math.hypot(dx, dz); ghost = tg.ghost; if (d < 0.45) { path.shift(); if (!path.length) path = null; } else { mx = dx / d; mz = dz / d; speed = path.run ? 9 : d > 20 && !inter ? 8 : 5.2; } }
     if (busy && !ghost && !path?.act) speed = 0;
     if (speed > 0) {
       const ox = playerPos.x, oz = playerPos.z;
@@ -989,6 +1059,8 @@ function frame(now) {
       if (!['sleep', 'study', 'sit'].includes(curAnim) || !busy) setAnim(speed > 7 ? 'run' : 'walk');
       if (sceneId === 'campus' && sim.walked(moved)) refresh();
     } else if ((curAnim === 'walk' || curAnim === 'run') && !busy) setAnim('idle');
+    // the campus clock keeps moving while you stand around: 1 game minute every 3 seconds
+    if (!busy && !tog && speed === 0 && $('#modal').hidden && !pad.isOpen?.() && !document.hidden) { idleAcc += dt; if (idleAcc >= 6) { idleAcc = 0; sim.idle(2 / 60); refresh(); } }
     updateTog(dt);
     player.root.position.copy(playerPos); player.root.rotation.y = playerRy; player.update(dt, speed || actSpeed);
     if (sceneId === 'campus') updateMatches(dt, now);
@@ -1044,12 +1116,15 @@ async function startGame(state, fresh) {
   if (preview) { scene.remove(preview.root); preview.dispose(); preview = null; }
   hideScreen(); makePlayer(); playing = true; mode = 'play';
   $('#hud').hidden = false; $('#chat').hidden = touch; $('#joy').hidden = !touch;
-  if (!offline) { if (net.serverNow) setServerTime(net.serverNow + (Date.now() - net.serverAt)); net.connect(); await loadSocial(); claimMoney(); }
+  if (!offline) { net.connect(); await loadSocial(); claimMoney(); }
   const id = `room:${acct.hall}:${acct.room}`;
   await goScene(id, { instant: true });
   const b = inter.hot.find(h => h.id === myBedSpot()); if (b) { playerPos.set(b.x, 0, b.z + 1.3); player.root.position.copy(playerPos); }
   if (fresh) { sim.note(`Moved into ${HALLS.find(h => h.id === acct.hall).n}, Room ${acct.room}.`); save(true); modal({ k: 'Welcome to DU', t: `Welcome, ${acct.name}`, h: HOW, ok: "Let's go" }); }
   if (!offline && acct.sdc && !S.sdc) setTimeout(() => { sim.summon(['Reported to the SDC: ' + acct.sdc], acct.sdc); save(true); }, 1500);
+  sim.ensureChal();
+  { const iso = t => { const d = new Date(t); return `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`; }; const r = sim.login(iso(Date.now()), iso(Date.now() - 864e5));
+    if (r) { save(true); setTimeout(() => { sfx('coin'); modal({ k: 'Daily reward', t: r.n > 1 ? `${r.n}-day streak!` : 'Welcome back!', x: `+${naira(r.gift)} for showing up today.${r.n < 7 ? ` Come back tomorrow for ${naira(500 * (r.n + 1))}.` : ' You are on the top streak reward.'} You have 3 new daily challenges in your Profile.`, ok: 'Nice' }); }, fresh ? 300 : 900); } }
   refresh();
   if (offline) chatLine('', 'Offline preview: chat, friends and real roommates need the online server.', true);
 }
@@ -1074,8 +1149,8 @@ async function boot() {
   authScreen(net.token || (() => { try { return localStorage.getItem('dulife_known'); } catch { return null; } })() ? 'login' : 'signup');
 }
 try { if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) navigator.serviceWorker.register('sw.js').catch(() => { }); } catch { }
-if (/debug/.test(location.search)) { window.__go = (id, h) => { if (h != null) S.hour = h; return goScene(id); }; window.__game = () => ({ S, sim, acct, offline, sceneId, playing, busy }); window.__objs = () => objectsHere().map(o => { const at = o.h.chipAt || o.h; pv.set(at.x, (o.h.y || 0) + (inter ? 1.55 : 2.4), at.z).project(camera); return { key: o.key, d: Math.hypot(at.x - playerPos.x, at.z - playerPos.z).toFixed(1), sx: Math.round((pv.x + 1) / 2 * innerWidth), sy: Math.round((1 - pv.y) / 2 * innerHeight), z: pv.z.toFixed(3) }; }); }
-window.__profile = id => profile(id); window.__skew = t => setServerTime(t); window.__mv = () => Object.fromEntries(Object.entries(MV).map(([k, v]) => [k, { men: v.men.length, key: v.key }])); window.__pos = () => [playerPos.x, playerPos.z];
-window.__walk = (x, z) => walkPath(x, z, false); window.__path = (x, z) => findPath(playerPos.x, playerPos.z, x, z); window.__cols = () => colliders; window.__tog = () => tog && { ...tog.s }; window.__match = k => match(k); window.__remotes = () => [...remotes.values()].map(r => ({ id: r.d.id, x: r.x, z: r.z, a: r.a, title: r.d.title }));
+if (/debug/.test(location.search)) { window.__go = (id, h) => { if (h != null) S.hour = h; return goScene(id); }; window.__enter = id => enterDoor(campus.doors.find(d => d.id === id)); window.__tp = async id => { const d = campus.doors.find(x => x.id === id || x.n === id); if (sceneId !== 'campus') await goScene('campus', { door: d }); playerPos.set(d.x, 0, d.z); path = null; const zz = d.zone && ZONES.find(z => z.id === d.id); let fx = zz?.x, fz = zz?.z; if (zz) { const pts = Object.values(ZSPOTS).map(q => q.chipAt || q).filter(q => Math.abs(q.x - zz.x) < zz.w / 2 + 8 && Math.abs(q.z - zz.z) < zz.d / 2 + 8); if (pts.length) { fx = pts.reduce((a, q) => a + q.x, 0) / pts.length; fz = pts.reduce((a, q) => a + q.z, 0) / pts.length; } } playerRy = zz ? Math.atan2(fx - d.x, fz - d.z) : d.ry ?? 0; cam.yaw = cam.tYaw = playerRy + Math.PI; if (zz) { cam.pitch = cam.tPitch = 0.26; cam.dist = cam.tDist = 15; } refresh(); }; window.__game = () => ({ S, sim, acct, offline, sceneId, playing, busy }); window.__objs = () => objectsHere().map(o => { const at = o.h.chipAt || o.h; pv.set(at.x, (o.h.y || 0) + (inter ? 1.55 : 2.4), at.z).project(camera); return { key: o.key, d: Math.hypot(at.x - playerPos.x, at.z - playerPos.z).toFixed(1), sx: Math.round((pv.x + 1) / 2 * innerWidth), sy: Math.round((1 - pv.y) / 2 * innerHeight), z: pv.z.toFixed(3) }; }); }
+window.__profile = id => profile(id); window.__setHour = h => { S.hour = h; refresh(); }; window.__mv = () => Object.fromEntries(Object.entries(MV).map(([k, v]) => [k, { men: v.men.length, key: v.key }])); window.__pos = () => [playerPos.x, playerPos.z];
+window.__walk = (x, z) => walkPath(x, z, false); window.__path = (x, z) => findPath(playerPos.x, playerPos.z, x, z); window.__cols = () => colliders; window.__tog = () => tog && { ...tog.s }; window.__match = k => gm(k); window.__remotes = () => [...remotes.values()].map(r => ({ id: r.d.id, x: r.x, z: r.z, a: r.a, title: r.d.title }));
 window.__dbg = () => ({ cam: camera.position.toArray().map(v => +v.toFixed(2)), p: playerPos.toArray(), scene: sceneId, inter: !!inter, kids: inter ? inter.group.children.length : 0, dist: cam.dist, yaw: cam.yaw, pitch: cam.pitch, outdoor: outdoor.visible });
 boot();

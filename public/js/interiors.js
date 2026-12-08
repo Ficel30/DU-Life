@@ -96,7 +96,7 @@ function bathroom(g, add, W, D) {
   bx(0.5, 0.55, 0.18, white, 0, 0.55, -0.32, wc); bx(0.1, 0.05, 0.1, mat('#cfd6d9'), 0.18, 0.84, -0.32, wc);
   add(wx, wz, 0.6, 0.7);
   // a low wall between the toilet and the bath corner, for privacy
-  bx(1.4, 1.6, 0.1, part, L + 0.7, 0.8, wz + 0.95, g); add(L + 0.7, wz + 0.95, 1.4, 0.2);
+  bx(1.0, 1.6, 0.1, part, L + 0.5, 0.8, wz + 0.95, g); add(L + 0.5, wz + 0.95, 1.0, 0.2);
   // bath corner: tap on the wall, a big bucket and a small cup
   const bz = B + 3.4, metal = mat('#c7ccce', { metalness: 0.6, roughness: 0.3 });
   bx(0.06, 0.5, 0.06, metal, L + 0.08, 1.6, bz, g); bx(0.22, 0.06, 0.06, metal, L + 0.2, 1.82, bz, g);
@@ -113,7 +113,7 @@ function bathroom(g, add, W, D) {
   for (let i = 0; i < 4; i++) { const sh = bx(0.3, 0.4, 0.02, mat(['#ef5d8c', '#2f6fde', '#ffc22e', '#3f9b52'][i]), L + 0.5 + (i % 2) * 0.9, 2.2, B + 1.9 + Math.floor(i / 2) * 2.6, g); sh.castShadow = false; }
   return {
     line: px, out: { x: px + 0.7, z: (d0 + d1) / 2 }, in: { x: px - 0.7, z: (d0 + d1) / 2 },
-    bath: { x: L + 1.05, z: bz, ry: -Math.PI / 2 }, wc: { x: wx, z: wz + 0.08, via: [{ x: px - 0.5, z: wz + 0.3 }], out: { x: px - 0.6, z: wz + 0.5 } }, basin: { x: sx, z: sz - 0.58, ry: 0 }
+    bath: { x: L + 1.05, z: bz, ry: -Math.PI / 2 }, wc: { x: wx, z: wz + 0.08, out: { x: L + 1.5, z: wz + 0.2 } }, basin: { x: sx, z: sz - 0.58, ry: 0 }
   };
 }
 
@@ -151,9 +151,43 @@ export function buildInterior(kind, o = {}) {
     spot('desk', R - 1.25, tz - 0.5, 'study', Math.PI / 2); spot('desk2', R - 1.25, tz + 0.5, 'study', Math.PI / 2);
     spot('wardrobe', R - 1.2, Bk + 1.7, 'idle', Math.PI / 2); spot('mates', 0.6, 1.2, 'idle', 0);
     spot('bath', inn.bath.x, inn.bath.z, 'bath', inn.bath.ry);
-    spot('wc', inn.wc.x, inn.wc.z, 'sit', 0, 0.04); Object.assign(hot[hot.length - 1], { out: inn.wc.out, via: inn.wc.via });
+    spot('wc', inn.wc.x, inn.wc.z, 'sit', 0, 0.04); Object.assign(hot[hot.length - 1], { out: inn.wc.out });
     spot('basin', inn.basin.x, inn.basin.z, 'wash', inn.basin.ry);
     inner = { line: inn.line, out: inn.out, in: inn.in };
+  } else if (kind === 'eatery') {
+    // the Dome (cheap, bright, plastic chairs), Onisasun (warm, busy) and Rehoboth (dark wood, gold, soft seats)
+    const st = { dome: { wall: '#fff3d6', floor: tilesTex('#f4ecd8', '#e2d6b8'), counter: '#e0a800', chair: '#2f6fde', top: '#f4f4f4', sign: ['THE DOME', 'Cheapest food on campus'], bg: '#c98a00' },
+      onisasun: { wall: '#ffe8d2', floor: tilesTex('#efe2d0', '#dccab0'), counter: '#c2410c', chair: '#3f9b52', top: '#c9a46b', sign: ['ONISASUN', 'Rice · Beans · Swallow · Chicken'], bg: '#9a3412' },
+      rehoboth: { wall: '#2b2d3a', floor: carpetTex('#5a1e2e'), counter: '#1d1a16', chair: '#c9a227', top: '#3b2b20', sign: ['REHOBOTH', 'Fine dining'], bg: '#1d1a16' } }[o.style] || {};
+    S = shell(16, 12, { floor: st.floor, wall: st.wall, gap: 2.2 });
+    const g = S.g, lux = o.style === 'rehoboth';
+    bx(8, 1.1, 0.9, mat(st.counter), -2, 0.55, -4.9, g); bx(8.2, 0.08, 1.1, mat(lux ? '#c9a227' : '#dfe3e6', { metalness: 0.6, roughness: 0.3 }), -2, 1.14, -4.9, g); add(-2, -4.9, 8.4, 1.1);
+    const foods = ['#d9480f', '#f2c14e', '#6b8f23', '#8a3b12', '#f4e7c5', '#b33a1e'];
+    for (let i = 0; i < 5; i++) { const pl = new THREE.Mesh(new THREE.CylinderGeometry(0.38, 0.33, 0.14, 18), mat('#c9ccd1', { metalness: 0.6, roughness: 0.3 })); pl.position.set(-5 + i * 1.5, 1.24, -5.0); g.add(pl); const f = new THREE.Mesh(new THREE.CylinderGeometry(0.33, 0.33, 0.06, 18), mat(foods[i])); f.position.set(-5 + i * 1.5, 1.32, -5.0); g.add(f); }
+    const sg = new THREE.Mesh(new THREE.PlaneGeometry(5.5, 1.1), new THREE.MeshStandardMaterial({ map: signTex(st.sign, { bg: st.bg, fg: lux ? '#ffc22e' : '#ffffff', size: 90, sub: 46 }) })); sg.position.set(-2, 2.55, -5.88); g.add(sg);
+    if (o.menu) { const mn = new THREE.Mesh(new THREE.PlaneGeometry(3.6, 2), new THREE.MeshStandardMaterial({ map: boardTex(o.menu) })); mn.position.set(4.6, 2, -5.88); g.add(mn); }
+    for (const [x, z] of [[-5, -0.6], [-1.2, -0.6], [2.6, -0.6], [-5, 2.8], [-1.2, 2.8], [2.6, 2.8], [6, 1.1]]) {
+      if (lux) { table(g, x, z, 1.5, 1.1, 0.76, st.top); sofa(g, x, z - 1.05, 0, '#7a1e2e', 1.6); sofa(g, x, z + 1.05, Math.PI, '#7a1e2e', 1.6); add(x, z, 1.7, 2.9); }
+      else { table(g, x, z, 1.7, 1.0, 0.74, st.top); for (const sd of [-1, 1]) chair(g, x, z + sd * 0.8, sd > 0 ? Math.PI : 0, st.chair); add(x, z, 1.8, 1.1); }
+    }
+    if (lux) { for (const x of [-7.6, 7.6]) plant(g, x, -5.2); bx(1.6, 0.5, 0.3, mat('#f4f4f4'), 6.5, 2.9, -5.85, g); /* air conditioner */ for (let i = 0; i < 3; i++) { const ch = new THREE.Mesh(new THREE.SphereGeometry(0.2, 12, 8), new THREE.MeshStandardMaterial({ color: '#ffe7a3', emissive: '#ffc22e', emissiveIntensity: 0.8 })); ch.position.set(-5 + i * 3.8, 3.15, 1.1); g.add(ch); } }
+    else { plant(g, 7.4, -5.2); fan(g, -1.2, 1.1, S.h, movers); }
+    for (let i = 0; i < 3; i++) ceilingLight(g, -5 + i * 3.8, 1.1, S.h, lights, lux ? 10 : 16);
+    spot('counter', -2, -3.9, 'idle', Math.PI); spot('table', -1.2, 0.2, 'sit', Math.PI); spot('friends', 2.6, 3.6, 'sit', 0);
+  } else if (kind === 'shop') {
+    // New Breed Supermarket: aisles of shelves, fridges at the back, tills by the door
+    S = shell(18, 14, { floor: tilesTex('#f2f5f7', '#e1e7ea'), wall: '#eef6ff', gap: 2.6 });
+    const g = S.g, prod = ['#c8371e', '#2f6fde', '#3f9b52', '#ffc22e', '#7b4fd6', '#ef5d8c', '#f4f1ea', '#1fa2a8'];
+    const sg = new THREE.Mesh(new THREE.PlaneGeometry(7, 1.1), new THREE.MeshStandardMaterial({ map: signTex(['NEW BREED SUPERMARKET', 'Everything you need'], { bg: '#1f78c9', fg: '#ffffff', size: 84, sub: 44 }) })); sg.position.set(0, 2.7, -6.88); g.add(sg);
+    for (const x of [-5.5, -1.8, 1.9]) for (let side = 0; side < 1; side++) {
+      bx(0.9, 1.9, 6, mat('#d6dde2'), x, 0.95, -1.4, g); add(x, -1.4, 1.0, 6.1);
+      for (let lvlI = 0; lvlI < 3; lvlI++) for (let i = 0; i < 9; i++) for (const sd of [-1, 1]) bx(0.16, 0.32, 0.5, mat(prod[(i + lvlI * 3 + (x > 0 ? 2 : 0)) % prod.length]), x + sd * 0.38, 0.45 + lvlI * 0.6, -4 + i * 0.62, g);
+    }
+    for (let i = 0; i < 4; i++) { const fr = new THREE.MeshStandardMaterial({ color: '#cfe8f5', emissive: '#bfe3ff', emissiveIntensity: 0.25, transparent: true, opacity: 0.85 }); bx(1.6, 2.1, 0.8, fr, -6 + i * 1.8, 1.05, -6.4, g); }
+    add(-3.3, -6.4, 7.4, 0.9);
+    bx(2.4, 1, 0.8, mat('#1f78c9'), 5.6, 0.5, 3.2, g); bx(0.5, 0.35, 0.3, mat('#222'), 5.2, 1.18, 3.2, g); add(5.6, 3.2, 2.5, 0.9);
+    plant(g, -8.2, 5.8); for (let i = 0; i < 3; i++) ceilingLight(g, -5 + i * 5, 0, S.h, lights, 20);
+    spot('till', 5.6, 4.1, 'idle', Math.PI); spot('shelf', 0.05, -1.2, 'idle', -Math.PI / 2);
   } else if (kind === 'lobby') {
     S = shell(16, 12, { floor: tilesTex('#d9d2c4', '#c4bba9'), wall: '#f1e4cc', gap: 2.4 });
     const g = S.g;

@@ -392,6 +392,19 @@ async function main() {
     [s1, s2, s3].forEach(s => s.close());
   }
 
+  // ---------- leaderboard ----------
+  {
+    const X1 = await user({ name: 'Top Scorer' }), X2 = await user({ name: 'Runner Up' }), X3 = await user({ name: 'Bad Save' });
+    await req('api/state', { token: X1.token, method: 'PUT', body: { state: { xp: 99999 } } });
+    await req('api/state', { token: X2.token, method: 'PUT', body: { state: { xp: 500 } } });
+    await req('api/state', { token: X3.token, method: 'PUT', body: { state: { xp: "1; drop table users" } } });
+    r = await req('api/leaderboard'); ok(r.s === 401, 'N leaderboard needs a login');
+    r = await req('api/leaderboard', { token: X2.token });
+    ok(r.s === 200 && r.j.top?.[0]?.id === X1.id && r.j.top[0].lv > 1 && r.j.top.length <= 20, 'P leaderboard lists the top students by XP with their level', JSON.stringify(r.j.top?.slice(0, 2)));
+    ok(!r.j.top.some(u => u.id === X3.id) && !JSON.stringify(r.j).includes('dob') && !JSON.stringify(r.j).includes('room'), 'N junk XP is ignored and no private data is shown');
+    ok(typeof r.j.me === 'number' && r.j.me >= 2, 'P the player sees their own rank', String(r.j.me));
+  }
+
   // ---------- static files ----------
   r = await fetch(BASE + 'server/server.js'); ok(r.status === 404, 'N server code is not downloadable');
   r = await fetch(BASE + 'admin.html'); ok(r.status === 200, 'P admin page is served');

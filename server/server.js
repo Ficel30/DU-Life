@@ -69,6 +69,7 @@ function fileStore(file) {
     async addReport(src, target, reason) { d.reports.push({ id: d.reports.length + 1, src, target, reason, ts: Date.now(), resolved: false }); save(); },
     async reports() { return d.reports.map((r, i) => ({ id: r.id || i + 1, ...r })).slice(-200).reverse(); },
     async resolveReport(id) { const r = d.reports.find((x, i) => (x.id || i + 1) === id); if (r) { r.resolved = true; save(); } },
+    async topXp(n) { const x = u => { const st = typeof u.state === 'string' ? (() => { try { return JSON.parse(u.state); } catch { return {}; } })() : u.state || {}; return Math.max(0, Math.min(1e7, Math.floor(+st.xp || 0))); }; return d.users.filter(u => !u.banned).map(u => ({ ...u, xp: x(u) })).filter(u => u.xp > 0).sort((a, b) => b.xp - a.xp || a.id - b.id); },
     async listUsers(qs) { const s = String(qs || '').toLowerCase(); return d.users.filter(u => !s || u.uname.includes(s) || String(u.name).toLowerCase().includes(s) || String(u.id) === s).slice(-100).reverse(); },
     async counts() { return { users: d.users.length, posts: d.posts.length, reports: d.reports.filter(r => !r.resolved).length, banned: d.users.filter(u => u.banned).length }; },
     async adminPosts() { return d.posts.slice(-60).reverse(); },
@@ -148,6 +149,7 @@ async function pgStore(url) {
     async addReport(src, target, reason) { await q('insert into reports(src,target,reason,ts) values($1,$2,$3,$4)', [src, target, reason, Date.now()]); },
     async reports() { return q('select * from reports order by resolved, id desc limit 200'); },
     async resolveReport(id) { await q('update reports set resolved=true where id=$1', [id]); },
+    async topXp() { return q("select id, name, dept, level, xp from (select id, name, dept, level, least(greatest(coalesce(case when (state->>'xp') ~ '^[0-9]+(\\.[0-9]+)?$' then floor((state->>'xp')::numeric) end, 0), 0), 10000000)::int xp from users where coalesce(banned, false) = false) t where xp > 0 order by xp desc, id limit 1000"); },
     async listUsers(qs) { const s = String(qs || '').toLowerCase(); return s ? q("select * from users where lower(uname) like $1 or lower(name) like $1 or id::text=$2 order by id desc limit 100", ['%' + s + '%', s]) : q('select * from users order by id desc limit 100'); },
     async counts() { return (await q(`select (select count(*)::int from users) users, (select count(*)::int from posts) posts, (select count(*)::int from reports where not coalesce(resolved,false)) reports, (select count(*)::int from users where banned) banned`))[0]; },
     async adminPosts() { return q('select * from posts order by id desc limit 60'); },
@@ -523,6 +525,14 @@ app.post('/api/admin/elections/:id/:op', admin(async (req, res) => {
   if (op === 'cancel') { await closeElection(e, 'cancelled'); return res.json({ ok: true, msg: 'Election cancelled. Any winner was removed from office.' }); }
   if (op === 'dq') { const uid = int(req.body?.uid); if (!(await store.candDq(e.id, uid, req.body?.on !== false))) return res.status(404).json({ error: 'Candidate not found.' }); return res.json({ ok: true, msg: req.body?.on === false ? 'Candidate reinstated.' : 'Candidate disqualified.' }); }
   res.status(404).json({ error: 'Not found.' });
+}));
+// Top students by XP (from their saves). Cached for a minute so it stays cheap.
+let lbCache = { t: 0, all: [] };
+app.get('/api/leaderboard', auth(async (req, res) => {
+  if (Date.now() - lbCache.t > 60e3) lbCache = { t: Date.now(), all: (await store.topXp()).map(u => ({ id: u.id, name: u.name, dept: u.dept, level: u.level, xp: u.xp })) };
+  const lvOf = xp => { let L = 1; while (xp >= 50 * L * (L + 1)) L++; return L; };
+  const i = lbCache.all.findIndex(u => u.id === req.u.id);
+  res.json({ top: lbCache.all.slice(0, 20).map(u => ({ ...u, lv: lvOf(u.xp), title: titles.get(u.id) || '' })), me: i >= 0 ? i + 1 : null });
 }));
 app.use('/api', (req, res) => res.status(404).json({ error: 'Not found.' }));
 

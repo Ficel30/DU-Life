@@ -13,6 +13,10 @@ export const BUILDINGS = [
   { id: 'fahs', loc: 'lecture', fac: 'FAHS', n: 'Faculty of Allied Health Sciences', sub: 'Nursing, Med Lab Science, Public Health', x: -60, z: 42, w: 20, d: 18, floors: 2, wall: '#f0f6f2', glass: '#8fcfc0', band: '#2e8a6e', roof: 'flat', door: 'E' },
   { id: 'caf', loc: 'caf', n: 'University Cafeteria', sub: 'Meals for every student', x: 30, z: 72, w: 26, d: 16, floors: 1, fh: 5, wall: '#ffe2a8', glass: '#9fc8e6', band: '#d2552d', roof: 'gable', rc: '#d2552d', door: 'W' },
   { id: 'clinic', loc: 'clinic', n: 'Health Centre', sub: 'Open day and night', x: -28, z: 58, w: 18, d: 12, floors: 1, fh: 4.5, wall: '#f3fbff', glass: '#9fc8e6', band: '#c8371e', roof: 'gable', rc: '#3f9b52', door: 'E' },
+  { id: 'dome', loc: 'dome', n: 'The Dome', sub: 'Cheapest food on campus', x: 30, z: 90, w: 16, d: 12, floors: 1, fh: 4.5, wall: '#fff1d6', glass: '#9fc8e6', band: '#e0a800', roof: 'dome', rc: '#e9edf0', door: 'W' },
+  { id: 'nbs', loc: 'nbs', n: 'New Breed Supermarket', sub: 'Everything you need', x: 62, z: 96, w: 20, d: 14, floors: 1, fh: 5, wall: '#eaf4ff', glass: '#7fb6e6', band: '#1f78c9', roof: 'flat', door: 'W' },
+  { id: 'onisasun', loc: 'onisasun', n: 'Onisasun', sub: 'Rice, beans, swallow, chicken', x: -62, z: 60, w: 16, d: 10, floors: 1, fh: 4.2, wall: '#ffe6cf', glass: '#9fc8e6', band: '#c2410c', roof: 'gable', rc: '#c2410c', door: 'E' },
+  { id: 'rehoboth', loc: 'rehoboth', n: 'Rehoboth Restaurant', sub: 'Fine dining on campus', x: 86, z: -50, w: 14, d: 10, floors: 1, fh: 4.8, wall: '#2b2d3a', glass: '#c9a227', band: '#c9a227', roof: 'flat', door: 'S' },
   { id: 'hRH', loc: 'lobby', hall: 'RH', x: 102, z: -20, w: 16, d: 40, floors: 3, wall: '#f4dcb8', glass: '#8fb0c8', band: '#56698f', roof: 'gable', rc: '#56698f', door: 'W', hostel: true },
   { id: 'hGH', loc: 'lobby', hall: 'GH', x: 102, z: 34, w: 16, d: 40, floors: 3, wall: '#f1d3ae', glass: '#8fb0c8', band: '#2f6f8f', roof: 'gable', rc: '#2f6f8f', door: 'W', hostel: true },
   { id: 'hFH', loc: 'lobby', hall: 'FH', x: -102, z: -72, w: 16, d: 34, floors: 3, wall: '#f8e0e6', glass: '#9cbad0', band: '#b2456e', roof: 'gable', rc: '#9a3b5e', door: 'E', hostel: true },
@@ -54,7 +58,7 @@ function prismRoof(w, d, h, ov, m) {
 
 const DIRS = { S: [0, 1, 0], N: [0, -1, Math.PI], E: [1, 0, Math.PI / 2], W: [-1, 0, -Math.PI / 2] };
 
-const LICON = { auditorium: '⛪', senate: '🏛️', library: '📚', fcas: '💻', ict: '🖥️', fasms: '📊', fahs: '🩺', caf: '🍛', clinic: '🏥', hostel: '🏠', sports: '⚽', court: '🏀', market: '🛍️' };
+const LICON = { dome: '🍚', nbs: '🛒', onisasun: '🍗', rehoboth: '🍽️', auditorium: '⛪', senate: '🏛️', library: '📚', fcas: '💻', ict: '🖥️', fasms: '📊', fahs: '🩺', caf: '🍛', clinic: '🏥', hostel: '🏠', sports: '⚽', court: '🏀', market: '🛍️' };
 export function labelSprite(name, sub, color = '#173a2b', icon = '') {
   const t = new THREE.CanvasTexture(pillCanvas(icon, name, sub, color));
   t.colorSpace = THREE.SRGBColorSpace;
@@ -145,7 +149,8 @@ export function buildCampus(halls) {
     // corner pilasters in band colour
     for (const sx of [-1, 1]) for (const sz of [-1, 1]) g.add(bx(0.7, H, 0.7, mat(b.band), sx * (b.w / 2), H / 2 + 0.3, sz * (b.d / 2)));
     // roof
-    if (b.roof === 'gable') { const r = prismRoof(b.w, b.d, Math.min(b.w, b.d) * 0.28, 0.9, new THREE.MeshStandardMaterial({ map: roofTex(b.rc), roughness: 0.55, metalness: 0.25 })); r.position.y = H + 0.3; g.add(r); }
+    if (b.roof === 'dome') { const r = Math.max(b.w, b.d) / 2; const dm = new THREE.Mesh(new THREE.SphereGeometry(r, 28, 12, 0, Math.PI * 2, 0, Math.PI / 2), new THREE.MeshStandardMaterial({ color: b.rc, roughness: 0.35, metalness: 0.3 })); dm.scale.set(b.w / (2 * r) * 1.05, 0.55, b.d / (2 * r) * 1.05); dm.position.y = H + 0.3; dm.castShadow = true; g.add(dm); }
+    else if (b.roof === 'gable') { const r = prismRoof(b.w, b.d, Math.min(b.w, b.d) * 0.28, 0.9, new THREE.MeshStandardMaterial({ map: roofTex(b.rc), roughness: 0.55, metalness: 0.25 })); r.position.y = H + 0.3; g.add(r); }
     else {
       const pm = mat(b.band); const pt = 1.0;
       g.add(bx(b.w + 0.3, pt, 0.3, pm, 0, H + 0.3 + pt / 2, b.d / 2)); g.add(bx(b.w + 0.3, pt, 0.3, pm, 0, H + 0.3 + pt / 2, -b.d / 2));
@@ -183,7 +188,7 @@ export function buildCampus(halls) {
     const dx = b.x + fx + nx * (cd + 2.2), dz = b.z + fz + nz * (cd + 2.2);
     doors.push({ id: b.id, b, loc: b.loc, n: b.hostel ? hallName(b.hall) : b.n, x: dx, z: dz, ry: ry, hall: b.hall, fac: b.fac });
     const lab = labelSprite(b.hostel ? hallName(b.hall) : b.n.replace('Faculty of ', ''), b.hostel ? (halls.find(x => x.id === b.hall)?.g === 'M' ? "Men's hall" : "Women's hall") : null, '#173a2b', b.hostel ? LICON.hostel : LICON[b.id] || '');
-    lab.position.set(b.x, H + (b.roof === 'gable' ? 9 : 5), b.z); root.add(lab); labels.push(lab);
+    lab.position.set(b.x, H + (b.roof === 'gable' || b.roof === 'dome' ? 9 : 5), b.z); root.add(lab); labels.push(lab);
   }
 
   // sports complex

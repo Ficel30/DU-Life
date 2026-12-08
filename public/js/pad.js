@@ -1,7 +1,7 @@
 // DU Pad: the in-game tablet (phones are banned on campus, tablets are for "academic use").
 // Apps: Messages, People, Bank, Buzz, Map, Portal, Hustle, Elections, Sports, Diary, Settings.
 import { HALLS, DEPTS, SKINS } from './config.js';
-import { naira, DAYS, SEMS, clock, cls, ACH, SKILLS, lvl } from './sim.js';
+import { naira, DAYS, SEMS, clock, cls, ACH, SKILLS, lvl, plevel, xpFor, DCH, WCH, INV, TT, mins } from './sim.js';
 
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const initials = n => String(n || '?').trim().split(/\s+/).map(w => w[0]).join('').slice(0, 2).toUpperCase();
@@ -25,10 +25,12 @@ const I = {
   x: '<path d="M6 6l12 12M18 6 6 18"/>',
   vote: '<path d="M4 13.5h16v6H4z"/><path d="M8 13.5V5.5h8v8"/><path d="m10 9.2 1.6 1.6 3-3.2"/>',
   ball: '<circle cx="12" cy="12" r="7.5"/><path d="M12 4.5v15M4.5 12h15M6.7 6.7c2.6 2.4 2.6 8.2 0 10.6M17.3 6.7c-2.6 2.4-2.6 8.2 0 10.6"/>',
+  star: '<path d="m12 3.5 2.6 5.3 5.9.9-4.3 4.1 1 5.8-5.2-2.7-5.2 2.7 1-5.8-4.3-4.1 5.9-.9z"/>',
   cash: '<rect x="3" y="6.5" width="18" height="11" rx="2"/><circle cx="12" cy="12" r="2.6"/><path d="M6.5 9.5v5M17.5 9.5v5"/>'
 };
 const ic = (k, cls = '') => `<svg class="ico ${cls}" viewBox="0 0 24 24" aria-hidden="true">${I[k]}</svg>`;
 const APPS = [
+  { id: 'me', n: 'Profile', i: 'star', c: 'linear-gradient(150deg,#ffd45a,#e0752b)' },
   { id: 'msg', n: 'Messages', i: 'msg', c: 'linear-gradient(150deg,#46d07a,#16934a)' },
   { id: 'ppl', n: 'People', i: 'ppl', c: 'linear-gradient(150deg,#5aa8ff,#2756d6)' },
   { id: 'bank', n: 'Bank', i: 'bank', c: 'linear-gradient(150deg,#ffd45a,#d68a00)' },
@@ -75,7 +77,7 @@ export function createPad(G) {
       <div class="clockbig"><b>${clock(S.hour)}</b><span>${DAYS[sim.dow()]} · ${SEMS[S.sem]} semester · Week ${sim.week()}</span></div>
       <div class="widget"><div><span>Cash</span><b>${naira(S.money)}</b></div><div><span>DU Wallet</span><b>${G.offline ? 'Online' : wallet == null ? '…' : naira(wallet)}</b></div><div><span>CGPA</span><b>${sim.cg()}</b></div></div>
       <div class="apps">${APPS.map(a => `<button type="button" class="app" data-app="${a.id}"><span class="aic" style="background:${a.c}">${ic(a.i)}${counts[a.id] ? `<em>${counts[a.id] > 9 ? '9+' : counts[a.id]}</em>` : ''}</span><span>${a.n}</span></button>`).join('')}</div>
-      <p class="tip">${esc(sim.hint() || 'Tip: tap another student to play ball, dance, gist or study together.')}</p></div>`);
+      <p class="tip">${esc(sim.hint() || 'Tip: tap your level badge for today’s challenges and rewards.')}</p></div>`);
   }
   function open(id, arg) {
     if (!G.playing()) return;
@@ -87,7 +89,7 @@ export function createPad(G) {
   function go(id, arg) {
     app = id; sub = null;
     if (id === 'map') { close(); G.bigMap(); return; }
-    ({ msg: msgApp, ppl: peopleApp, bank: bankApp, buzz: buzzApp, portal: portalApp, diary: diaryApp, set: setApp, earn: earnApp, vote: voteApp, live: liveApp }[id])(arg);
+    ({ msg: msgApp, ppl: peopleApp, bank: bankApp, buzz: buzzApp, portal: portalApp, diary: diaryApp, set: setApp, earn: earnApp, vote: voteApp, live: liveApp, me: meApp }[id])(arg);
   }
   const needOnline = what => `<div class="blank">${ic('msg', 'big')}<b>${what} needs the online game</b><p>Play at the live link with an account to message real students, see who is online and post on Buzz. Everything else on the Pad works here.</p></div>`;
 
@@ -168,7 +170,7 @@ export function createPad(G) {
   function wirePeople() {
     const b = document.querySelector('#padB');
     b.querySelectorAll('[data-pt]').forEach(x => x.onclick = () => peopleApp(x.dataset.pt));
-    const act = async (fn, msg) => { try { const r = await fn(); G.toast(r?.msg || msg, 'good'); await G.loadSocial(); peopleApp(pTab); } catch (e) { G.toast(e.message, 'bad'); } };
+    const act = async (fn, msg) => { try { const r = await fn(); G.toast(r?.msg || msg, 'good'); if (/now friends/i.test(r?.msg || '')) G.track('friend'); await G.loadSocial(); peopleApp(pTab); } catch (e) { G.toast(e.message, 'bad'); } };
     b.querySelectorAll('[data-fa]').forEach(x => x.onclick = () => act(() => G.net.api('friend', { to: +x.dataset.fa })));
     b.querySelectorAll('[data-fd]').forEach(x => x.onclick = () => act(() => G.net.api('friend/remove', { to: +x.dataset.fd }), 'Request declined.'));
     b.querySelectorAll('[data-da]').forEach(x => x.onclick = () => act(() => G.net.api('date', { to: +x.dataset.da })));
@@ -244,7 +246,7 @@ export function createPad(G) {
     buzzNew = false;
     shell('Buzz', '<p class="empty">Loading the gist…</p>', { foot: G.offline ? '' : `<form class="compose" id="bzF"><input id="bzI" maxlength="280" placeholder="What's happening on campus?" autocomplete="off"><button class="send" type="submit" aria-label="Post">${ic('send')}</button></form>` });
     if (G.offline) { document.querySelector('#padB').innerHTML = needOnline('Buzz'); return; }
-    document.querySelector('#bzF').onsubmit = async e => { e.preventDefault(); const i = document.querySelector('#bzI'); const t = i.value.trim(); if (t.length < 2) return; try { await G.net.api('posts', { text: t }); i.value = ''; buzzApp(); } catch (er) { G.toast(er.message, 'bad'); } };
+    document.querySelector('#bzF').onsubmit = async e => { e.preventDefault(); const i = document.querySelector('#bzI'); const t = i.value.trim(); if (t.length < 2) return; try { await G.net.api('posts', { text: t }); G.track('post'); i.value = ''; buzzApp(); } catch (er) { G.toast(er.message, 'bad'); } };
     try { posts = (await G.net.api('posts')).posts; } catch { posts = []; }
     if (app !== 'buzz') return;
     const b = document.querySelector('#padB'); const me = G.acct.id;
@@ -265,7 +267,7 @@ export function createPad(G) {
     shell('Student Portal', `<div class="idcard">${av(a.look, a.name, false, 'lg')}<div><b>${esc(a.name)}</b><span>${esc(DEPTS[a.dept]?.n || '')}</span><span>${S.level} Level · ${esc(hall)}, ${esc(a.room)}</span></div></div>
       <div class="stats"><div><span>CGPA</span><b>${sim.cg()}</b><small>${S.tu ? esc(cls(sim.cgNum())) : 'No results yet'}</small></div><div class="${att < 75 ? 'warn' : ''}"><span>Attendance</span><b>${att}%</b><small>${att < 75 ? 'Below 75%: risk of bar' : 'Need 75% to write exams'}</small></div><div><span>Discipline</span><b>${Math.round(S.disc)}</b><small>${S.disc < 50 ? 'Disciplinary risk' : 'Good standing'}</small></div></div>
       <div class="notice"><b>Coming up</b><span>${esc(nextUp)}</span></div>
-      ${skillsHtml(S)}
+      ${ttHtml()}
       ${S.sdc ? `<div class="notice warn"><b>SDC case open</b><span>Appear before the Student Disciplinary Committee at the Senate Building. ${esc(S.sdc.why.join('; '))}</span></div>` : S.svcLeft ? `<div class="notice warn"><b>Community service</b><span>${S.svcLeft} session${S.svcLeft > 1 ? 's' : ''} left at the Senate Building.</span></div>` : ''}
       <h3 class="sec">${SEMS[S.sem]} semester courses</h3>
       ${cs.length ? `<div class="txl">${cs.map((c, i) => `<div class="tx"><div><b>${esc(c.c)}</b><span>${esc(c.t)}</span></div><em class="${S.barred.includes(i) ? 'out' : ''}">${S.barred.includes(i) ? 'Barred' : c.u + ' units'}</em></div>`).join('')}</div>` : '<p class="empty">No courses this semester.</p>'}
@@ -273,6 +275,35 @@ export function createPad(G) {
     document.querySelector('#pTr').onclick = () => G.transcript();
   }
 
+  function ttHtml() {
+    const S = G.S, sim = G.sim, cs = sim.courses();
+    if (sim.isSiwes() || sim.spill() || !cs.length) return '';
+    const today = sim.todayClasses(), dw = sim.dow();
+    const rows = TT.map((day, d) => `<div class="ttd${d === dw ? ' now' : ''}"><b>${DAYS[d]}</b>${day.map(([st, i]) => `<span>${clock(st)} ${esc(cs[i]?.c || '')}</span>`).join('')}${d === 4 ? '<span class="ch">12:00 Chapel</span>' : ''}</div>`).join('');
+    const tl = today.length ? today.map(x => `<div class="tx"><div><b>${esc(x.c.c)} · ${clock(x.s)} to ${clock(x.e)}</b><span>${esc(x.c.t)}</span></div><em class="${S.lecDone.includes(x.j) ? 'in' : S.hour > x.s + 0.5 ? 'out' : ''}">${S.lecDone.includes(x.j) ? 'Attended' : S.hour > x.s + 0.5 ? 'Missed' : S.hour >= x.s ? 'On now!' : 'In ' + mins(x.s - S.hour)}</em></div>`).join('') : `<p class="empty">${dw > 4 ? 'No classes today. It is the weekend.' : S.noLec ? 'No lectures today: the lecturer is not coming.' : S.day > 21 ? 'Lectures are over. Exams!' : 'No classes today.'}</p>`;
+    return `<h3 class="sec">Today's classes</h3><div class="txl">${tl}</div><h3 class="sec">Weekly timetable</h3><div class="tt">${rows}</div>`;
+  }
+  /* ---------- Profile: level, streak, challenges, skills, locker, top students ---------- */
+  async function meApp() {
+    const S = G.S, a = G.acct; G.sim.ensureChal();
+    const L = plevel(S.xp), lo = xpFor(L), hi = xpFor(L + 1), pc = Math.round(100 * (S.xp - lo) / (hi - lo));
+    const def = id => [...DCH, ...WCH].find(c => c.id === id);
+    const ch = c => { const d = def(c.id); if (!d) return ''; const pr = Math.min(100, Math.round(100 * c.p / d.n)), cnt = d.k === 'earn' ? `${naira(c.p)} / ${naira(d.n)}` : d.k === 'studyh' ? `${Math.round(c.p * 10) / 10} / ${d.n} h` : `${Math.floor(c.p)} / ${d.n}`;
+      return `<div class="chl${c.ok ? ' ok' : ''}${c.cl ? ' cl' : ''}"><div><b>${esc(d.t)}</b><span>+${d.xp} XP${d.m ? ' · +' + naira(d.m) : ''}</span><div class="bar"><i style="width:${pr}%"></i></div><small>${cnt}</small></div>${c.cl ? '<em class="in">Claimed</em>' : c.ok ? `<button class="btn sm" type="button" data-cl="${c.id}">Claim</button>` : ''}</div>`; };
+    const inv = Object.entries(INV).filter(([k]) => S.inv?.[k] > 0).map(([k, n]) => `<span class="pill">${esc(n)} ×${S.inv[k]}</span>`).join('') + (S.stock ? `<span class="pill">Snacks to sell ×${S.stock}</span>` : '');
+    shell('Profile', `<div class="idcard">${av(a.look, a.name, false, 'lg')}<div><b>${esc(a.name)}</b><span>${a.title ? '★ ' + esc(a.title) + ' · ' : ''}${S.level}L · ${esc(DEPTS[a.dept]?.n || '')}</span><span>Level ${L} · ${S.xp} XP · ${G.sim.persona()}</span></div></div>
+      <div class="xpb"><div><b>Level ${L}</b><span>${hi - S.xp} XP to level ${L + 1}</span></div><div class="bar"><i style="width:${pc}%"></i></div></div>
+      <div class="stats"><div><span>Streak</span><b>${S.streak?.n || 0} day${S.streak?.n === 1 ? '' : 's'}</b><small>Come back daily</small></div><div><span>Achievements</span><b>${S.ach.length}/${Object.keys(ACH).length}</b><small>Open the Diary</small></div></div>
+      <h3 class="sec">Today's challenges</h3><div class="chls">${S.chal.l.map(ch).join('')}</div>
+      <h3 class="sec">This week</h3><div class="chls">${S.wchal.l.map(ch).join('')}</div>
+      ${skillsHtml(S)}
+      <h3 class="sec">Your locker</h3><div class="pills">${inv || '<p class="empty">Empty. Shop at New Breed Supermarket for soap, detergent and food.</p>'}</div>
+      <h3 class="sec">Top students</h3><div id="lbd"><p class="empty">${G.offline ? 'Online only.' : 'Loading…'}</p></div>`);
+    document.querySelectorAll('#padB [data-cl]').forEach(b => b.onclick = () => { const e = G.claim(b.dataset.cl); if (e) G.toast(e, 'bad'); else G.toast('Reward claimed!', 'good'); meApp(); });
+    if (!G.offline) try { await G.saveNow(); const r = await G.net.api('leaderboard'); if (app !== 'me') return; const el = document.querySelector('#lbd');
+      if (el) el.innerHTML = r.top.length ? `<div class="txl">${r.top.map((p, i) => `<div class="tx${p.id === a.id ? ' me' : ''}"><div><b>${i + 1}. ${esc(p.name)}${p.title ? ' ★' : ''}</b><span>${esc(p.dept)} · ${p.level}L</span></div><em>Lv ${p.lv} · ${p.xp} XP</em></div>`).join('')}</div>${r.me ? `<p class="empty">You are number ${r.me} on campus.</p>` : ''}` : '<p class="empty">No one yet.</p>';
+    } catch { const el = document.querySelector('#lbd'); if (el) el.innerHTML = '<p class="empty">Could not load the leaderboard.</p>'; }
+  }
   function skillsHtml(S) {
     return `<h3 class="sec">Skills · level 0 to 10</h3><div class="skl">${SKILLS.map(x => { const v = S[x.k] || 0, L = lvl(v); return `<div class="sk"><div><b>${esc(x.n)}</b><em>Level ${L}${L < 10 ? '' : ' · Max'}</em></div><div class="bar"><i style="width:${L >= 10 ? 100 : (v % 10) * 10}%"></i></div><span>${esc(x.how)}</span></div>`; }).join('')}</div>`;
   }
@@ -309,9 +340,9 @@ export function createPad(G) {
   /* ---------- Sports: live and upcoming inter-department matches ---------- */
   function liveApp() {
     const row = (k, where, go) => { const m = G.match(k); return `<div class="el"><div class="elh"><b>${m.live ? '<i class="live">LIVE</i> ' : ''}${esc(m.an)} vs ${esc(m.bn)}</b><span>${k === 'football' ? 'Football' : 'Basketball'} · ${esc(where)}</span></div>
-      <div class="score"><b>${esc(m.a)}</b><strong>${m.live ? `${m.score[0]} – ${m.score[1]}` : 'vs'}</strong><b>${esc(m.b)}</b></div><p class="empty">${m.live ? esc(m.clock) : `Starts ${esc(m.soon)}`}</p>
+      <div class="score"><b>${esc(m.a)}</b><strong>${m.live ? `${m.score[0]} – ${m.score[1]}` : 'vs'}</strong><b>${esc(m.b)}</b></div><p class="empty">${m.live ? esc(m.clock) : `Starts ${esc(m.when)}${m.startH > G.S.hour && m.startH - G.S.hour < 12 ? ' (in ' + mins(m.startH - G.S.hour) + ')' : ''}`}</p>
       <div class="row"><button class="btn sm" type="button" data-go="${go}">Go and watch</button></div></div>`; };
-    shell('Sports', `<p class="empty">Inter-department matches run all day: football on the hour, basketball at half past. Everyone online sees the same match. Sit in the stands or on the court bench to watch.</p>
+    shell('Sports', `<p class="empty">Inter-department matches are played every day except Sunday: football at 4pm on the Sports Field and basketball at 6pm on the court. Take a seat before kick-off and watch the score change.</p>
       ${row('football', 'Sports Field', 'sports')}${row('basketball', 'Basketball Court', 'court')}
       <h3 class="sec">Play with other students</h3><p class="empty">On the field or the court, tap another student and choose Play together. Games last about a minute. Up to 4 players.</p>`);
     document.querySelectorAll('#padB [data-go]').forEach(b => b.onclick = () => { close(); G.goTo(b.dataset.go); });
@@ -354,12 +385,14 @@ export function createPad(G) {
     const q = G.quality();
     shell('Settings', `<div class="list">
       <button type="button" class="li" id="sQ"><span><b>Graphics</b><small>${q === 'high' ? 'High: shadows and sharper picture' : 'Fast: smoother on older devices'}</small></span><span class="tog${q === 'high' ? ' on' : ''}"><i></i></span></button>
+      <button type="button" class="li" id="sSfx"><span><b>Sound effects</b><small>Pops, coins and level-up sounds</small></span><span class="tog${G.sfxOn() ? ' on' : ''}"><i></i></span></button>
       <button type="button" class="li" id="sHow"><span><b>How to play</b><small>Controls and campus rules</small></span><span>›</span></button>
       <button type="button" class="li" id="sInst"><span><b>Install DU Life</b><small>Add it to your laptop, tablet or phone</small></span><span>›</span></button>
       <button type="button" class="li" id="sTr"><span><b>Transcript</b><small>All your semester results</small></span><span>›</span></button>
       <button type="button" class="li red" id="sOut"><span><b>${G.offline ? 'Start a new life' : 'Log out'}</b><small>${G.offline ? 'Replace this student' : 'Your progress is saved on the server'}</small></span><span>›</span></button></div>
       <p class="fine2">DU Life is a fan-made game for Dominion University students. Your date of birth is never shown to other players, and dating is only available between friends who are both 18 or older.</p>`);
     document.querySelector('#sQ').onclick = () => { G.toggleQuality(); setApp(); };
+    document.querySelector('#sSfx').onclick = () => { G.toggleSfx(); setApp(); };
     document.querySelector('#sHow').onclick = () => G.how();
     document.querySelector('#sInst').onclick = () => G.install();
     document.querySelector('#sTr').onclick = () => G.transcript();
