@@ -29,13 +29,21 @@ export const SKILLS = [
   { k: 'code', n: 'Tech', how: 'Learning to code and freelance gigs at the ICT Centre' }
 ];
 export const lvl = v => Math.min(10, Math.floor((+v || 0) / 10));
-// The game runs on real Lagos time (UTC+1). dayNum counts Lagos days since 1970; Monday is 0 in rdow.
+// One campus clock for everyone, worked out from the real time, running SPEED times faster than real life:
+// a game day lasts 6 real hours, so mornings, lectures and chapel come round several times a day and
+// players who only play in the evening still get them. Every player (and the server) computes the same time.
+export const SPEED = 4;
+const ANCHOR = Date.UTC(2026, 11, 6, 23); // Monday 7 December 2026, 00:00 in Lagos: game time and real time meet here
+export const gameMs = ms => ANCHOR + (ms - ANCHOR) * SPEED;
+// dayNum counts Lagos days since 1970 (of game time); Monday is 0 in rdow.
 const LAGOS = 3600e3;
 export const dayNum = ms => Math.floor((ms + LAGOS) / 864e5);
 export const rdow = n => (n + 3) % 7; // 1 Jan 1970 was a Thursday
 export const hourOf = ms => (((ms + LAGOS) % 864e5) + 864e5) % 864e5 / 3600e3;
 // How long an activity takes in real seconds (shown on the cards).
-export const secsOf = a => a.secs ?? (a.move ? 24 : Math.max(5, Math.min(60, Math.round(6 + (a.h || 0) * 22))));
+export const secsOf = a => a.secs ?? (a.move ? 14 : Math.max(3, Math.min(14, Math.round(3 + (a.h || 0) * 6))));
+// activities with fill run until a need bar is full (or empty): sleep until rested, bath until clean, toilet until relieved
+export const fillSecs = (a, S) => a.fill ? Math.max(1.5, Math.abs(a.fill.to - S[a.fill.k]) / a.fill.rate) : 0;
 // Weekly timetable: two 2-hour classes a day [start hour, course index]. Friday 12pm to 1:30pm is chapel.
 export const TT = [[[8, 0], [12, 1]], [[10, 2], [14, 3]], [[8, 1], [11, 3]], [[9, 0], [14, 2]], [[8, 3], [14, 0]]];
 // Player level from XP: level 2 at 100 XP, 3 at 300, 4 at 600, 5 at 1,000...
@@ -86,7 +94,7 @@ export function freshState(acct, startId) {
     nepa: false, noWater: false, noLec: false, chapelToday: false, curfewHit: false, loan: null, biz: null, done: false, walkAcc: 0, bank: 0, tx: [], smellDay: 0, clothDay: 0
   };
   Object.assign(s, st.mods);
-  { const ms = Date.now(), n = dayNum(ms); s.semStart = n - rdow(n); s.lastDay = n; s.lastTick = ms; s.day = rdow(n) + 1; s.hour = hourOf(ms); }
+  { const ms = Date.now(), g = gameMs(ms), n = dayNum(g); s.semStart = n - rdow(n); s.lastDay = n; s.lastTick = ms; s.day = rdow(n) + 1; s.hour = hourOf(g); s.clk = SPEED; s.onl = []; }
   return s;
 }
 
@@ -100,11 +108,13 @@ export function createSim(acct, S, hk) {
   // the old in-game Campus Bank was replaced by the DU Wallet: give any old savings back as cash
   if (S.bank > 0) { S.money += S.bank; (S.log = S.log || []).unshift({ w: 'Update', t: `Your old Campus Bank savings (₦${Math.round(S.bank).toLocaleString('en-NG')}) were moved to your cash.`, k: 'good' }); S.bank = 0; }
   const nowMs = () => hk.now ? hk.now() : Date.now();
-  if (S.semStart == null) { // older saves used a game clock: keep their week, line it up with the real calendar
-    const n = dayNum(nowMs()); S.semStart = n - rdow(n) - (Math.max(1, Math.ceil((S.day || 1) / 7)) - 1) * 7; S.dayShift = 0; S.lastDay = n; S.lastTick = nowMs();
+  const gNow = () => gameMs(nowMs());
+  if (S.semStart == null || S.clk !== SPEED) { // older saves used another clock: keep their week, line it up with the shared campus calendar
+    const n = dayNum(gNow()); S.semStart = n - rdow(n) - (Math.max(1, Math.ceil((S.day || 1) / 7)) - 1) * 7; S.dayShift = 0; S.lastDay = n; S.lastTick = nowMs(); S.missed = []; S.clk = SPEED;
   }
-  const computeDay = (n = dayNum(nowMs())) => { S.day = Math.max(1, n - S.semStart + 1 + (S.dayShift || 0)); };
-  computeDay(); S.hour = hourOf(nowMs());
+  if (!S.onl) S.onl = [];
+  const computeDay = (n = dayNum(gNow())) => { S.day = Math.max(1, n - S.semStart + 1 + (S.dayShift || 0)); };
+  computeDay(); S.hour = hourOf(gNow());
   const week = () => Math.ceil(S.day / 7), dow = () => (S.day - 1) % 7;
   const semKey = () => S.level + '-' + S.sem, wkKey = () => semKey() + '-' + week();
   const isSiwes = () => S.level === 300 && S.sem === 2, spill = () => S.sem === 3;
@@ -112,7 +122,7 @@ export function createSim(acct, S, hk) {
   const testDay = () => S.day >= 12 && S.day <= 14 && !isSiwes() && !spill();
   const examDay = () => S.day >= 22 && !isSiwes() && !spill();
   const examOpen = () => [0, 1, 2, 3].filter(i => S.day >= 22 + i && S.exam[i] == null);
-  const svc = () => (dow() === 4 && S.hour >= 11.75 && S.hour <= 13.25) || (dow() === 6 && S.hour >= 7.75 && S.hour <= 10);
+  const svc = () => (dow() === 4 && S.hour >= 11.5 && S.hour <= 13.4) || (dow() === 6 && S.hour >= 7.5 && S.hour <= 10.25);
   const svcEnd = () => dow() === 4 ? 13.5 : 10.5;
   const allow = () => (STARTS.find(s => s.id === S.start) || STARTS[1]).allow;
   const attRate = () => S.held ? Math.min(1, S.att / S.held) : 1;
@@ -160,7 +170,7 @@ export function createSim(acct, S, hk) {
     const m = hk.match(kind); if (!m) return { l: `Watch the ${kind} match`, h: 1, spot, pose: 'sit', req: () => 'No match scheduled.' };
     const mine = m.a === acct.dept || m.b === acct.dept, soon = !m.live && m.startH > S.hour && m.startH - S.hour <= 0.5;
     const h = m.live ? Math.max(0.25, Math.min(1.5, m.endH - S.hour)) : soon ? m.endH - S.hour : 1;
-    return { id: 'watch-' + kind, live: kind, secs: 40, g: 'Live match', l: m.live ? `Watch ${m.a} vs ${m.b} live` : soon ? `Take a seat for ${m.a} vs ${m.b}` : `Watch the ${kind} match`, h, spot, pose: 'sit', hot: m.live || soon,
+    return { id: 'watch-' + kind, live: kind, secs: 20, g: 'Live match', l: m.live ? `Watch ${m.a} vs ${m.b} live` : soon ? `Take a seat for ${m.a} vs ${m.b}` : `Watch the ${kind} match`, h, spot, pose: 'sit', hot: m.live || soon,
       tag: m.live ? `${m.a} ${m.score[0]} – ${m.score[1]} ${m.b} · ${m.clock} · watch to the end (${mins(h)})${mine ? ' · Your department is playing!' : ''}` : soon ? `Kick-off in ${mins(m.startH - S.hour)}. Grab a good seat.${mine ? ' Your department is playing!' : ''}` : `Next: ${m.an} vs ${m.bn}, ${m.when}.`,
       req: () => m.live || soon ? '' : `No ${kind} match right now. Next: ${m.when}.`,
       e: { vibes: mine ? 18 : 12, rep: 1, charm: 0.8, femi: 2 }, run: () => { feel('match', 'Match Day Vibes', 'The stands screamed GOAAAL together.', mine ? 14 : 10, 4); const n = hk.match(kind, S.hour - 0.01); if (n.final || !n.live) note(`Full time: ${n.a} ${n.score[0]} – ${n.score[1]} ${n.b}.`, 'good'); else note(`${n.a} ${n.score[0]} – ${n.score[1]} ${n.b} at ${n.clock}.`); } };
@@ -178,15 +188,15 @@ export function createSim(acct, S, hk) {
   }
   const ACTS = {
     room: () => [
-      { id: 'sleep', l: 'Sleep', secs: 30, h: 8, spot: 'bed', pose: 'sleep', hot: S.hour >= 21 || S.hour < 5, tag: 'Full energy. At night (9pm to 6am).', req: () => !hk.ownRoom() ? 'Sleep in your own room.' : S.hour >= 6 && S.hour < 21 ? 'It is daytime. Take a nap instead.' : '', run: () => sleep() },
-      { l: 'Take a nap', h: 1.5, spot: 'bed', pose: 'sleep', tag: '+Energy', e: { energy: 24, food: -2 } },
+      { id: 'sleep', l: 'Sleep', fill: { k: 'energy', to: 100, rate: 7 }, h: 8, spot: 'bed', pose: 'sleep', hot: S.hour >= 21 || S.hour < 5, tag: 'Sleep until your energy is full. At night (9pm to 6am).', req: () => !hk.ownRoom() ? 'Sleep in your own room.' : S.hour >= 6 && S.hour < 21 ? 'It is daytime. Take a nap instead.' : S.energy >= 96 ? 'You are not tired.' : '', run: () => sleep() },
+      { id: 'nap', l: 'Take a nap', fill: { k: 'energy', to: 100, rate: 3.5 }, h: 1.5, spot: 'bed', pose: 'sleep', tag: 'Rest until your energy is full', req: () => S.energy >= 96 ? 'You are not tired.' : '', e: { food: -2 } },
       { l: 'Read at your desk', h: 1.5, spot: 'desk', pose: 'study', tag: S.nepa ? '+Knowledge, half as useful: no light today' : '+Knowledge', e: { know: S.nepa ? 2 : 4, energy: -6, vibes: -3 } },
       { l: 'Gist with your roommates', h: 0.75, spot: 'mates', pose: 'dance', tag: hk.mates() ? `+Vibes. ${hk.mates()} roommate${hk.mates() > 1 ? 's' : ''} here: bonus!` : '+Vibes. Better when roommates are online.', e: { vibes: 12 + hk.mates() * 6, charm: 1.5 }, run: () => { if (hk.mates()) award('mates'); } },
       { id: 'outfit', l: 'Change outfit', h: 0.1, spot: 'wardrobe', pose: 'idle', tag: `Wearing: ${S.outfit}. Corporate for lectures.`, req: () => hk.ownRoom() ? '' : 'Your wardrobe is in your own room.', run: () => hk.outfit() },
       { l: 'Cook noodles on a hidden stove', h: 0.4, spot: 'desk', pose: 'idle', cost: S.inv.noodles > 0 ? 0 : 800, use: S.inv.noodles > 0 ? 'noodles' : '', tag: S.inv.noodles > 0 ? `+Food. Uses your noodles (${S.inv.noodles} left). Cooking in the hall is banned.` : '+Food. Cooking in the hall is banned.', e: { food: 32 }, run: () => { if (Math.random() < 0.18) { S.disc -= 8; note('The porter smelt the noodles. Stove seized. Discipline −8.', 'bad'); offence('Cooking in the hostel', 1); } } },
       { l: 'Scroll on your hidden phone', h: 0.5, spot: 'bed', pose: 'sit', tag: '+Big vibes. Risky.', req: () => S.phone ? '' : "You don't have a phone on campus.", e: { vibes: 18 }, run: () => { if (Math.random() < 0.1) confiscate('A hall warden walked in while you were scrolling.'); } },
-      { id: 'bath', k: 'bath', g: 'Bathroom', l: 'Take your bath', h: 0.3, spot: 'bath', pose: 'bath', hot: S.hygiene < 35, cost: S.noWater ? 300 : 0, use: S.inv.soap > 0 ? 'soap' : '', tag: (S.noWater ? 'No water today: 3 sachets of pure water (₦300). ' : '') + (S.inv.soap > 0 ? `+Hygiene. Soap left: ${S.inv.soap}.` : 'No soap! Just a rinse. Buy soap at New Breed Supermarket.'), e: { hygiene: (S.noWater ? 45 : 70) * (S.inv.soap > 0 ? 1 : 0.55), vibes: 4, energy: 3 } },
-      { id: 'toilet', g: 'Bathroom', l: 'Use the toilet', h: 0.1, spot: 'wc', pose: 'sit', hot: S.bladder > 70, tag: S.bladder > 70 ? 'You really need to go.' : 'Quick relief', req: () => S.bladder < 15 ? "You don't need to go right now." : '', e: { vibes: 3 }, run: () => { S.bladder = 0; } },
+      { id: 'bath', k: 'bath', g: 'Bathroom', l: 'Take your bath', h: 0.3, spot: 'bath', pose: 'bath', hot: S.hygiene < 35, cost: S.noWater ? 300 : 0, use: S.inv.soap > 0 ? 'soap' : '', tag: (S.noWater ? 'No water today: 3 sachets of pure water (₦300). ' : '') + (S.inv.soap > 0 ? `+Hygiene. Soap left: ${S.inv.soap}.` : 'No soap! Just a rinse. Buy soap at New Breed Supermarket.'), fill: { k: 'hygiene', to: S.inv.soap > 0 ? (S.noWater ? 80 : 100) : 60, rate: 10 }, req: () => S.hygiene >= (S.inv.soap > 0 ? 97 : 58) ? 'You are already clean.' : '', e: { vibes: 4, energy: 3 } },
+      { id: 'toilet', g: 'Bathroom', l: 'Use the toilet', h: 0.1, spot: 'wc', pose: 'sit', hot: S.bladder > 70, tag: S.bladder > 70 ? 'You really need to go.' : 'Quick relief', fill: { k: 'bladder', to: 0, rate: 30 }, req: () => S.bladder < 15 ? "You don't need to go right now." : '', e: { vibes: 3 } },
       { id: 'wash', k: 'wash', g: 'Bathroom', l: 'Wash your clothes', h: 0.75, spot: 'basin', pose: 'wash', cost: S.inv.det > 0 ? 0 : 400, use: S.inv.det > 0 ? 'det' : '', hot: S.clothes < 30, tag: S.noWater ? 'No water today. Try tomorrow.' : S.inv.det > 0 ? `+Clean clothes. Uses your detergent (${S.inv.det} left).` : `+Clean clothes. No detergent: buy a sachet from a hall mate (₦400). Clothes at ${Math.round(S.clothes)}%.`, req: () => S.noWater ? 'There is no water today.' : S.clothes > 90 ? 'Your clothes are already clean.' : '', e: { clothes: 75, energy: -8 } },
       ...[['garri', 'Soak garri', { food: 24, vibes: 1 }], ['cereal', 'Cornflakes and milk', { food: 22, vibes: 4 }], ['biscuit', 'Biscuits and juice', { food: 10, vibes: 3 }]].filter(([k]) => S.inv[k] > 0).map(([k, l, e]) => ({ k: 'eat', g: 'Your food', l, h: 0.2, spot: 'desk', pose: 'sit', use: k, tag: `From your locker: ${S.inv[k]} left`, e })),
       { g: 'Fun', l: 'Dance to music with your roommates', h: 0.5, spot: 'mates', pose: 'dance', tag: `+Dancing, +Vibes. Dancing level ${lvl(S.dance)}.`, req: () => S.energy < 15 ? 'Too tired to dance.' : '', e: { vibes: 10 + hk.mates() * 3, dance: 2.5, energy: -5 } },
@@ -204,14 +214,14 @@ export function createSim(acct, S, hk) {
     ],
     lecture: () => {
       const a = [];
-      if (examDay() && inMyFaculty()) for (const i of examOpen()) { const c = courses()[i]; a.push({ l: `Write ${c.c} exam`, secs: 50, h: 3, spot: 'exam', pose: 'study', hot: 1, tag: `${c.t}. Exam hall open 8am to 8pm. Write it within 3 days.`, req: () => S.exam[i] != null ? 'Done. Pray for the best.' : S.hour < 8 ? 'The exam hall opens at 8am.' : S.hour > 20 ? 'The exam hall is closed for today. Come back tomorrow from 8am.' : S.outfit !== 'corporate' ? 'Corporate dress only in the exam hall.' : '', run: () => writeExam(i) }); }
-      if (testDay() && inMyFaculty() && S.test == null) a.push({ l: 'Write the mid-semester test', secs: 40, h: 2, spot: 'exam', pose: 'study', hot: 1, tag: 'Counts for 30% of every course. Friday to Sunday of week 2, 8am to 8pm.', req: () => S.test != null ? 'Already written.' : S.hour < 8 ? 'The test hall opens at 8am.' : S.hour > 20 ? 'Closed for today. Come back tomorrow from 8am.' : '', run: writeTest });
+      if (examDay() && inMyFaculty()) for (const i of examOpen()) { const c = courses()[i]; a.push({ l: `Write ${c.c} exam`, secs: 20, h: 3, spot: 'exam', pose: 'study', hot: 1, tag: `${c.t}. Exam hall open 8am to 8pm. Write it within 3 days.`, req: () => S.exam[i] != null ? 'Done. Pray for the best.' : S.hour < 8 ? 'The exam hall opens at 8am.' : S.hour > 20 ? 'The exam hall is closed for today. Come back tomorrow from 8am.' : S.outfit !== 'corporate' ? 'Corporate dress only in the exam hall.' : '', run: () => writeExam(i) }); }
+      if (testDay() && inMyFaculty() && S.test == null) a.push({ l: 'Write the mid-semester test', secs: 16, h: 2, spot: 'exam', pose: 'study', hot: 1, tag: 'Counts for 30% of every course. Friday to Sunday of week 2, 8am to 8pm.', req: () => S.test != null ? 'Already written.' : S.hour < 8 ? 'The test hall opens at 8am.' : S.hour > 20 ? 'Closed for today. Come back tomorrow from 8am.' : '', run: writeTest });
       const cur = inMyFaculty() ? nextClass() : null;
       if (cur) {
         const late = S.hour - cur.s, wait = -late;
         const tg = wait > 0 ? `${cur.c.t}. Starts in ${mins(wait)}. Come back when the lecturer is in.` : late > 0.25 ? `${cur.c.t}. Class started ${Math.round(late * 60)} min ago. You will be marked late.` : `${cur.c.t}. Class is on now.`;
-        a.push({ k: 'lecture', secs: 45, l: `Attend ${cur.c.c} (${clock(cur.s)} to ${clock(cur.e)})`, h: 2, spot: 'seat', pose: 'study', hot: S.hour >= cur.s - 1, tag: tg, req: () => lecReq(cur), e: { know: 4, energy: -6, food: -2 }, run: () => attend(cur) });
-        a.push({ k: 'lecture', secs: 50, l: `Sit in front and ask questions (${cur.c.c})`, h: 2, spot: 'front', pose: 'study', tag: 'More knowledge, +Rep. ' + tg, req: () => lecReq(cur) || (S.energy < 25 ? 'Too tired to be active.' : ''), e: { know: 5.5, rep: 2, charm: 1, lead: 1, energy: -9, food: -2 }, run: () => attend(cur) });
+        a.push({ k: 'lecture', secs: 14, l: `Attend ${cur.c.c} (${clock(cur.s)} to ${clock(cur.e)})`, h: 2, spot: 'seat', pose: 'study', hot: S.hour >= cur.s - 1, tag: tg, req: () => lecReq(cur), e: { know: 4, energy: -6, food: -2 }, run: () => attend(cur) });
+        a.push({ k: 'lecture', secs: 16, l: `Sit in front and ask questions (${cur.c.c})`, h: 2, spot: 'front', pose: 'study', tag: 'More knowledge, +Rep. ' + tg, req: () => lecReq(cur) || (S.energy < 25 ? 'Too tired to be active.' : ''), e: { know: 5.5, rep: 2, charm: 1, lead: 1, energy: -9, food: -2 }, run: () => attend(cur) });
       } else a.push({ l: 'Attend lecture', h: 2, spot: 'seat', pose: 'study', tag: '+Knowledge, counts for attendance', req: () => lecReq(null) });
       a.push({ l: 'Help Ada collect assignments', h: 0.5, spot: 'ada', pose: 'idle', tag: '+Rep, closer to Ada', req: () => inMyFaculty() && lectureDay() ? '' : 'Only on lecture days, in your faculty.', e: { rep: 3, ada: 6, vibes: -2, lead: 3 } });
       return a;
@@ -224,7 +234,7 @@ export function createSim(acct, S, hk) {
       { l: 'Work on final year project', h: 2, spot: 'fyp', pose: 'study', tag: `Project ${Math.round(S.fyp)}% done`, req: () => S.level < 400 ? 'Only in final year.' : S.fyp >= 100 ? 'Project complete. Ready for defence.' : '', e: { energy: -14, vibes: -3 }, run: () => { S.fyp += 6 + S.code / 12 + S.know / 30; } }
     ],
     chapel: () => [
-      { k: 'chapel', secs: 45, l: dow() === 4 ? 'Attend compulsory chapel (12pm to 1:30pm)' : 'Attend chapel service', h: 1.5, spot: 'service', pose: 'sit', hot: svc() && !S.chapelToday, tag: 'Friday 12pm to 1:30pm is compulsory: missing it costs discipline. Sunday 8am service is optional.', req: () => svc() ? (S.chapelToday ? 'You already attended today.' : '') : dow() === 4 && S.hour < 11.5 ? 'Chapel starts at 12pm. Doors open at 11:30.' : 'No service right now. Compulsory chapel is Friday 12pm to 1:30pm.', e: { spirit: 20, vibes: 4, disc: 2 }, run: () => { const late = dow() === 4 && S.hourStart > 12.25; S.chapelToday = true; feel('chapel', 'Blessed', 'Chapel lifted your spirit.', 8, 6); if (S.start === 'pk') S.rep += 3; if (late) { S.disc -= 2; note('You came in late to chapel. The chaplain saw you. Discipline −2.', 'bad'); } } },
+      { k: 'chapel', secs: 14, l: dow() === 4 ? 'Attend compulsory chapel (12pm to 1:30pm)' : 'Attend chapel service', h: 1.5, spot: 'service', pose: 'sit', hot: svc() && !S.chapelToday, tag: 'Friday 12pm to 1:30pm is compulsory: missing it costs discipline. Sunday 8am service is optional.', req: () => svc() ? (S.chapelToday ? 'You already attended today.' : '') : dow() === 4 && S.hour < 11.5 ? 'Chapel starts at 12pm. Doors open at 11:30.' : 'No service right now. Compulsory chapel is Friday 12pm to 1:30pm.', e: { spirit: 20, vibes: 4, disc: 2 }, run: () => { const late = dow() === 4 && S.hourStart > 12.25; S.chapelToday = true; feel('chapel', 'Blessed', 'Chapel lifted your spirit.', 8, 6); if (S.start === 'pk') S.rep += 3; if (late) { S.disc -= 2; note('You came in late to chapel. The chaplain saw you. Discipline −2.', 'bad'); } } },
       { l: 'Choir practice', h: 1.5, spot: 'choir', pose: 'dance', tag: '+Spirit, +Rep, closer to Kemi', req: () => S.hour < 16 || S.hour > 19 ? 'Practice is from 4pm to 7pm.' : '', e: { spirit: 10, rep: 3, kemi: 7, vibes: 6, energy: -6, charm: 1.5, dance: 1 } },
       { g: 'Dance crew', l: 'Rehearse with the DU dance crew', h: 1.5, spot: 'choir', pose: 'dance', hot: [0, 2, 4].includes(dow()) && S.hour >= 16 && S.hour <= 19, tag: `+Dancing, +Vibes. Mon, Wed and Fri, 4pm to 7pm. You are level ${lvl(S.dance)}.`, req: () => ![0, 2, 4].includes(dow()) ? 'Rehearsals are on Monday, Wednesday and Friday.' : S.hour < 16 || S.hour > 19 ? 'Rehearsal is from 4pm to 7pm.' : S.energy < 25 ? 'Too tired to dance.' : '', e: { dance: 5, vibes: 8, rep: 1, energy: -14, hygiene: -12 } },
       { g: 'Dance crew', l: 'Perform at Saturday talent night', h: 2, spot: 'service', pose: 'dance', earn: '₦5,000+', hot: dow() === 5 && S.hour >= 18, tag: `Needs Dancing level 3. Saturdays, 6pm to 10pm. You are level ${lvl(S.dance)}.`, req: () => lvl(S.dance) < 3 ? 'You need Dancing level 3. Rehearse with the crew first.' : dow() !== 5 ? 'Talent night is on Saturday.' : S.hour < 18 || S.hour > 22 ? 'Talent night runs from 6pm to 10pm.' : S.perfWeek === wkKey() ? 'You already performed this week.' : '', e: { rep: 5, vibes: 15, charm: 2, dance: 1.5, energy: -12 }, run: () => { S.perfWeek = wkKey(); const pay = 3000 + Math.round(S.dance * 40 / 500) * 500; S.money += pay; txLog('Talent night', pay); note(`The crowd went wild. You earned ${naira(pay)}.`, 'good'); } },
@@ -263,8 +273,8 @@ export function createSim(acct, S, hk) {
     ],
     clinic: () => [
       { l: 'See the nurse', h: 0.5, spot: 'nurse', pose: 'idle', cost: 2000, hot: S.sick, tag: S.sick ? 'You are sick. Get treated.' : 'Check-up and vitamins', e: { energy: 12 }, run: () => { if (S.sick) { S.sick = false; note('Treated. You feel better already.', 'good'); } } },
-      { l: 'Rest in the sick bay', h: 2, spot: 'rest', pose: 'sleep', tag: S.sick ? 'Free. Rest may cure you.' : '+Energy', e: { energy: 34, food: -3 }, run: () => { if (S.sick && Math.random() < 0.5) { S.sick = false; note('The rest worked. You feel better.', 'good'); } } },
-      { id: 'sleep', l: 'Stay the night', secs: 30, h: 8, spot: 'night', pose: 'sleep', tag: 'Sleep here safely', req: () => S.hour >= 6 && S.hour < 21 ? 'Only at night.' : '', run: () => sleep() }
+      { l: 'Rest in the sick bay', fill: { k: 'energy', to: 100, rate: 4 }, h: 2, spot: 'rest', pose: 'sleep', tag: S.sick ? 'Free. Rest until your energy is full; it may cure you.' : 'Rest until your energy is full', e: { food: -3 }, run: () => { if (S.sick && Math.random() < 0.5) { S.sick = false; note('The rest worked. You feel better.', 'good'); } } },
+      { id: 'sleep', l: 'Stay the night', fill: { k: 'energy', to: 100, rate: 7 }, h: 8, spot: 'night', pose: 'sleep', tag: 'Sleep here safely', req: () => S.hour >= 6 && S.hour < 21 ? 'Only at night.' : '', run: () => sleep() }
     ],
     court: () => [
       { k: 'sport', l: 'Play a basketball run', h: 1.5, spot: 'court', pose: 'dribble', move: 4.5, tag: '+Vibes, +Rep. Full court, five on five.', req: () => S.hour > 19.5 ? 'Too dark to play.' : S.energy < 25 ? 'Too tired.' : '', e: { vibes: 18, rep: 3, sport: 3.5, energy: -20, food: -7, hygiene: -22, clothes: -12 } },
@@ -330,7 +340,7 @@ export function createSim(acct, S, hk) {
   function levelUps(before) { for (const x of SKILLS) { const a = lvl(before[x.k]), b = lvl(S[x.k]); if (b > a) { note(`${x.n} is now level ${b}.`, 'ach'); track('skillup', b - a); if (b === 10) award('max'); } } }
   /* ---------- mood and feelings ---------- */
   // Feelings are short-lived boosts or downers (like "Belle full" after a good meal). Mood comes from your needs plus feelings.
-  function feel(id, t, d, v, hours = 3) { S.feel = (S.feel || []).filter(f => f.id !== id && f.until > nowMs()); S.feel.push({ id, t, d, v, until: nowMs() + hours * 3600e3 }); if (S.feel.length > 12) S.feel.shift(); }
+  function feel(id, t, d, v, hours = 3) { S.feel = (S.feel || []).filter(f => f.id !== id && f.until > nowMs()); S.feel.push({ id, t, d, v, until: nowMs() + hours * 3600e3 / SPEED }); if (S.feel.length > 12) S.feel.shift(); }
   function feelings() {
     const out = (S.feel || []).filter(f => f.until > nowMs()).map(f => ({ t: f.t, d: f.d, v: f.v }));
     if (S.food < 25) out.push({ t: 'Hungry', d: 'Your belle is making noise. Go and eat.', v: -12 });
@@ -448,12 +458,14 @@ export function createSim(acct, S, hk) {
   }
   // Called every second by the game (and when you come back): moves the real clock, rolls over days, runs the campus rules.
   function tick() {
-    const ms = nowMs(), n = dayNum(ms), last = S.lastTick || ms, el = Math.max(0, (ms - last) / 3600e3); S.lastTick = ms;
+    const ms = nowMs(), g = gameMs(ms), n = dayNum(g), last = S.lastTick || ms, el = Math.max(0, (ms - last) / 3600e3); S.lastTick = ms; // el is in real hours
     if (S.lastDay == null) S.lastDay = n;
     let k = 0; while (S.lastDay < n && k++ < 40) { S.lastDay++; dayRoll(S.lastDay === n); if (S.semEnding) break; }
     if (S.lastDay < n) S.lastDay = n;
-    const h0 = S.hour; computeDay(n); S.hour = hourOf(ms);
-    if (el > 0) decay(Math.min(el, 10), el > 0.1);
+    const h0 = S.hour; computeDay(n); S.hour = hourOf(g);
+    if (el > 0.1 || !S.onAt) S.onAt = { d: S.day, h: S.hour }; else if (S.onAt.d !== S.day) S.onAt = { d: S.day, h: 0 }; // when this session started (today)
+    if (el <= 0.1 && !S.onl.includes(S.day)) { S.onl.push(S.day); if (S.onl.length > 40) S.onl.shift(); } // the days you were here for
+    if (el > 0) decay(Math.min(el, 10) * 2, el > 0.1); // needs drain per real hour (twice the base rate), gently while away
     if (el > 6) { S.energy = Math.max(S.energy, 80); S.curfewHit = false; }
     if (el <= 0.1 && S.hour >= h0) passTime(S.hour - h0, h0);
     tidy();
@@ -463,15 +475,16 @@ export function createSim(acct, S, hk) {
   function passTime(h, h0) {
     const inside = ['room', 'lobby', 'clinic'].includes(S.loc);
     // a class you were online for but did not attend counts as missed (attendance is only counted while you play)
-    for (const x of todayClasses()) if (!S.lecDone.includes(x.j) && h0 < x.e && S.hour >= x.e && !S.missed.includes(S.day + ':' + x.j)) { S.missed.push(S.day + ':' + x.j); if (S.missed.length > 40) S.missed.shift(); S.held++; note(`You missed ${x.c.c}. It counts against your attendance.`, 'bad'); }
-    if (dow() === 4 && !S.chapelToday && !spill() && h0 < 13.5 && S.hour >= 13.5) { S.disc -= 6; note('You skipped compulsory Friday chapel. Your name is on the absentee list. Discipline −6.', 'bad'); offence('Missed compulsory Friday chapel', 1); }
+    const onFor = t => S.onAt && S.onAt.d === S.day && S.onAt.h <= t; // were you playing before this time today?
+    for (const x of todayClasses()) if (!S.lecDone.includes(x.j) && h0 < x.e && S.hour >= x.e && onFor(x.s + 0.5) && !S.missed.includes(S.day + ':' + x.j)) { S.missed.push(S.day + ':' + x.j); if (S.missed.length > 40) S.missed.shift(); S.held++; note(`You missed ${x.c.c}. It counts against your attendance.`, 'bad'); }
+    if (dow() === 4 && !S.chapelToday && !spill() && h0 < 13.5 && S.hour >= 13.5 && onFor(12)) { S.disc -= 6; note('You skipped compulsory Friday chapel. Your name is on the absentee list. Discipline −6.', 'bad'); offence('Missed compulsory Friday chapel', 1); }
     // class and chapel reminders 30 minutes before
     for (const x of todayClasses()) if (!S.lecDone.includes(x.j) && h0 < x.s - 0.5 && S.hour >= x.s - 0.5) hk.toast(`${x.c.c} starts at ${clock(x.s)}, in 30 minutes, at the ${FACULTIES[fac].s} building.`, 'warn');
     if (dow() === 4 && !S.chapelToday && h0 < 11.5 && S.hour >= 11.5) hk.toast('Compulsory chapel at 12pm. Head to the Auditorium now.', 'warn');
     if (inside && h0 < 22 && S.hour >= 22 && S.loc !== 'clinic') track('home');
     if (!inside && S.hour >= 21.5 && S.curWarn !== S.day && S.hour < 22) { S.curWarn = S.day; hk.toast('Curfew is at 10pm. Head back to your hall now.', 'warn'); }
     // after 10pm, campus security patrols: the longer you stay out, the likelier they catch you
-    if ((S.hour >= 22 || S.hour < 5) && !inside && !S.curfewHit && Math.random() < 1 - Math.exp(-h * 2.5 - (h0 < 22 && S.hour >= 22 ? 0.3 : 0))) {
+    if ((S.hour >= 22 || S.hour < 5) && !inside && !S.curfewHit && Math.random() < 1 - Math.exp(-h * 1.2 - (h0 < 22 && S.hour >= 22 ? 0.3 : 0))) {
       S.curfewHit = true; const p = S.start === 'big' ? 10 : 8; S.disc -= p; feel('caught', 'Wahala', 'Security caught you after curfew.', -10, 8); note(`Campus security caught you outside after curfew. Discipline −${p}.`, 'bad'); offence('Out after curfew', 1); hk.curfew && hk.curfew(p);
     }
     if (!S.sick && (S.food <= 2 || S.energy <= 2)) { S.sick = true; note('You feel sick and weak. Go to the Health Centre.', 'bad'); }
@@ -519,7 +532,7 @@ export function createSim(acct, S, hk) {
   function confiscate(why) { S.phone = false; S.disc -= 20; hk.modal({ k: 'Phone seized', t: 'Your phone is gone', x: why + ' The phone has been seized and your name is with the Dean. Discipline −20.' }); offence('Phone found on campus', 2); }
   function suspend() { if (S.sdc) return; summon([...S.off.filter(o => !o.done).map(o => o.t), 'Discipline points ran out']); }
   function dozed() { hk.modal({ k: 'Late night', t: 'You dozed off', x: ['room', 'clinic'].includes(S.loc) ? 'You fell asleep in your clothes.' : 'You fell asleep outside your room. Someone woke you and walked you back. Discipline −5.', ch: [{ l: 'Wake up', f: () => { if (!['room', 'clinic'].includes(S.loc)) { S.disc -= 5; offence('Found asleep outside the hostel', 1); } sleep(); } }] }); }
-  function sleep() { S.energy = 100; S.food -= 6; S.vibes += 4; S.hygiene -= 5; S.bladder = Math.max(S.bladder, 35); note('You slept well. Full energy.', 'good'); }
+  function sleep() { S.food -= 6; S.vibes += 4; S.hygiene -= 5; S.bladder = Math.max(S.bladder, 35); note('You slept well.', 'good'); }
   const EVENTS = [
     { w: 3, c: () => true, k: 'Morning news', t: 'NEPA took light', x: 'No power in the hostel today. Reading in your room is half as useful.', f: () => S.nepa = true },
     { w: 2, c: () => true, k: 'Morning news', t: 'No water in the hostel', x: 'The taps are dry. Bathing costs ₦300 in pure water sachets today, and you cannot wash clothes. Vibes −4.', f: () => { S.noWater = true; S.vibes -= 4; } },
@@ -548,8 +561,9 @@ export function createSim(acct, S, hk) {
     if (S.phone) S.vibes += 5;
     if (S.sick && S.food > 25 && Math.random() < 0.3) { S.sick = false; note('You woke up feeling better.', 'good'); }
     const real = !isSiwes() && !spill();
-    if (real && S.day >= 15 && S.test == null) { S.test = 0; note('You missed the mid-semester test. That is a zero.', 'bad'); }
-    for (let i = 0; i < 4; i++) if (real && S.day > 22 + i + 3 && S.exam[i] == null) { S.exam[i] = 0; note(`You missed the ${courses()[i].c} exam.`, 'bad'); }
+    const here = (a, b) => S.onl.some(d => d >= a && d <= b);
+    if (real && S.day >= 15 && S.test == null) { if (here(12, 14)) { S.test = 0; note('You missed the mid-semester test. That is a zero.', 'bad'); } else { S.test = 15; note('You were away for the whole mid-semester test, so you get the make-up score: 15 of 30.'); } }
+    for (let i = 0; i < 4; i++) if (real && S.day > 22 + i + 3 && S.exam[i] == null && here(22 + i, 25 + i)) { S.exam[i] = 0; note(`You missed the ${courses()[i].c} exam.`, 'bad'); }
     if (dow() === 0) { S.money += allow(); txLog('Weekly allowance', allow()); note(`Weekly allowance arrived: +${naira(allow())}.`, 'good'); if (S.bank > 0) { const i = Math.round(S.bank * 0.015); if (i) { S.bank += i; txLog('Savings interest (1.5%)', i, true); } } }
     if (real && S.day === 15) { const need = Math.ceil(0.75 * (S.held + 10)) - S.att; if (need > 10) note("Ada: you can't reach 75% attendance any more. Expect to be barred.", 'bad'); else if (need > 3) note(`Ada: attend at least ${need} lectures this week to reach 75%.`, 'bad'); }
     if (S.loan && S.day >= S.loan.day) { if (Math.random() < 0.7) { S.money += S.loan.amt; S.pals.tobi += 4; note(`Tobi paid back your ${naira(S.loan.amt)}.`, 'good'); } else { S.pals.tobi -= 8; note('Tobi says he will pay "next week". You know what that means.', 'bad'); } S.loan = null; }
@@ -560,11 +574,13 @@ export function createSim(acct, S, hk) {
     if (S.day >= 22 && !S.barCalc) bar(!today);
     if (today) { morningEvent(); hk.changed(); }
   }
+  // an exam you were never around to write is graded from your coursework (the test), like a deferred paper
+  const deferred = () => Math.round(((S.test ?? 15) / 30) * 70 * 0.85);
   function endSemester() {
     const cs = courses(); let rows = [], qp = 0, u = 0, gpa = null;
     if (!S.barCalc) bar(true);
     if (isSiwes()) { const sc = Math.round(clamp(28 + S.siwes * 4.6, 0, 96)); rows = [{ ...cs[0], test: '—', exam: '—', sc }]; }
-    else rows = cs.map((c, i) => S.barred.includes(i) ? { ...c, test: S.test || 0, exam: 'Barred', sc: 0 } : { ...c, test: S.test || 0, exam: S.exam[i] ?? 0, sc: Math.min(100, (S.test || 0) + (S.exam[i] ?? 0)) });
+    else rows = cs.map((c, i) => S.barred.includes(i) ? { ...c, test: S.test || 0, exam: 'Barred', sc: 0 } : { ...c, test: S.test || 0, exam: S.exam[i] ?? deferred(), sc: Math.min(100, (S.test || 0) + (S.exam[i] ?? deferred())) });
     rows.forEach(r => { r.g = grade(r.sc); qp += GP[r.g] * r.u; u += r.u; });
     if (u) { gpa = qp / u; S.tq += qp; S.tu += u; S.hist.push({ l: S.level, s: S.sem, g: +gpa.toFixed(2), r: rows.map(r => [r.c, r.sc, r.g]) }); }
     if (gpa != null && gpa >= 4.5) award('first');
@@ -576,7 +592,7 @@ export function createSim(acct, S, hk) {
     if (S.level === 400 && S.sem >= 2) { if (S.fyp >= 100) { S.done = true; hk.graduate(); return; } S.sem = 3; msgs.push('Your final year project is not finished. Welcome to spill-over: finish it in the library.'); }
     else if (S.sem === 1) { S.sem = 2; if (S.level === 300) msgs.push('This Omega semester is SIWES. Work shifts at the ICT Centre on weekdays.'); }
     else { S.sem = 1; S.level += 100; msgs.push(`Welcome to ${S.level} level.` + (S.level === 400 ? ' Final year! Start your project in the library early.' : '')); }
-    { const n = dayNum(nowMs()); S.semStart = n - rdow(n); S.dayShift = 0; S.lastDay = n; S.semEnding = false; S.missed = []; computeDay(n); }
+    { const n = dayNum(gNow()); S.semStart = n - rdow(n); S.dayShift = 0; S.lastDay = n; S.semEnding = false; S.missed = []; S.onl = []; computeDay(n); }
     Object.assign(S, { know: 8 + (S.start === 'sch' ? 10 : 0), att: 0, held: 0, lecToday: 0, lecDone: [], test: null, exam: [], barred: [], barCalc: false, expo: false, siwes: 0, siwesDay: 0, energy: 100, food: 85, vibes: Math.max(S.vibes, 70), noLec: false, nepa: false, chapelToday: false, curfewHit: false, sick: false });
     S.money += allow(); txLog('Weekly allowance', allow()); msgs.unshift(`Break at home: you ate well and slept well. Allowance +${naira(allow())}.`);
     note(`New semester: ${S.level}L ${SEMS[S.sem]} semester.`);
@@ -606,5 +622,5 @@ export function createSim(acct, S, hk) {
     if (/ICT/.test(h)) return { id: 'ict' }; if (/Health/.test(h)) return { id: 'clinic' }; if (/Dome/.test(h)) return { id: 'dome' }; if (/Auditorium/.test(h)) return { id: 'auditorium' }; if (/room|wardrobe|corporate|bath|toilet|clothes/.test(h)) return { hall: true };
     return null;
   }
-  return { S, ACTS, tick, npcSteal, feel, feelings, mood, chest, spin, spinReady, SPIN, together, summon, hearing, offence, txLog, todayClasses, nextClass, orderAct, claim, track, ensureChal, login, gainXP, lateEntry, epochDay: () => dayNum(nowMs()), deposit, withdraw, lectureDay, testDay, examDay, svc, reqOf, doAct, passTime, walked, sleep, phase, courses, week, dow, cg, cgNum, cls, attRate, isSiwes, spill, hint, target, persona, note, award, tidy, allow, fac };
+  return { S, ACTS, tick, npcSteal, feel, feelings, mood, chest, spin, spinReady, SPIN, together, summon, hearing, offence, txLog, todayClasses, nextClass, orderAct, claim, track, ensureChal, login, gainXP, lateEntry, epochDay: () => dayNum(gNow()), gNow, deposit, withdraw, lectureDay, testDay, examDay, svc, reqOf, doAct, passTime, walked, sleep, phase, courses, week, dow, cg, cgNum, cls, attRate, isSiwes, spill, hint, target, persona, note, award, tidy, allow, fac };
 }
