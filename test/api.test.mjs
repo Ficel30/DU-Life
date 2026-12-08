@@ -30,7 +30,7 @@ async function user(o = {}) {
   if (!o.room) u.room = ['A', 'B', 'C', 'D'][uN % 4] + (1 + (uN % 10));
   const r = await req('api/register', { body: u });
   if (r.s !== 200) throw new Error('signup failed: ' + JSON.stringify(r.j));
-  return { ...u, token: r.j.token, id: r.j.user.id, user: r.j.user };
+  return { ...u, token: r.j.token, id: r.j.user.id, user: r.j.user, recovery: r.j.recovery };
 }
 function sock(token) {
   return new Promise((res) => {
@@ -390,6 +390,80 @@ async function main() {
     s1.send({ t: 'join', scene: `room:RH:${P1.room}`, x: 0, z: 0 }); await sleep(150);
     s1.send({ t: 'inv', to: P2.id, act: 'ball' }); ok(!!(await s1.wait(m => m.t === 'notice' && /closer|Sports Field/.test(m.text))), 'N ball games only outdoors / together in the same place');
     [s1, s2, s3].forEach(s => s.close());
+  }
+
+  // ---------- forgot password (recovery codes) ----------
+  {
+    const F = await user({ name: 'Forgetful Femi' });
+    ok(/^[A-Z2-9]{4}-[A-Z2-9]{4}-[A-Z2-9]{4}$/.test(F.recovery || ''), 'P sign-up gives a recovery code', F.recovery);
+    r = await req('api/me', { token: F.token }); ok(!JSON.stringify(r.j).includes('rcode') && !JSON.stringify(r.j).includes(F.recovery), 'N the recovery code is never sent back by the server');
+    r = await req('api/recover', { body: { username: F.username, code: 'AAAA-BBBB-CCCC', password: 'newpass99' } }); ok(r.s === 400, 'N wrong recovery code is refused');
+    r = await req('api/recover', { body: { username: F.username, code: F.recovery, password: '123' } }); ok(r.s === 400, 'N new password too short');
+    r = await req('api/recover', { body: { username: F.username, code: F.recovery.toLowerCase().replace(/-/g, ' '), password: 'newpass99' } }); ok(r.s === 200 && /^[A-Z2-9]{4}-/.test(r.j.recovery || ''), 'P the right code resets the password (any case, spaces ok) and gives a fresh code', JSON.stringify(r.j));
+    const fresh = r.j.recovery;
+    r = await req('api/login', { body: { username: F.username, password: 'newpass99' } }); ok(r.s === 200, 'P log in with the new password');
+    r = await req('api/login', { body: { username: F.username, password: 'secret12' } }); ok(r.s === 400, 'N the old password no longer works');
+    r = await req('api/recover', { body: { username: F.username, code: F.recovery, password: 'again123' } }); ok(r.s === 400, 'N a recovery code works only once');
+    r = await req('api/recovery/new', { token: F.token, body: { password: 'wrong' } }); ok(r.s === 400, 'N a new code needs your password');
+    r = await req('api/recovery/new', { token: F.token, body: { password: 'newpass99' } }); ok(r.s === 200 && r.j.recovery && r.j.recovery !== fresh, 'P make a new recovery code from Settings');
+    r = await req(`api/admin/users/${F.id}/recovery`, { body: {} }); ok(r.s === 403, 'N admin recovery code needs the key');
+    r = await req(`api/admin/users/${F.id}/recovery`, { headers: ah, body: {} }); ok(r.s === 200 && /^[A-Z2-9]{4}-/.test(r.j.code), 'P admin can issue a one-time recovery code');
+    r = await req('api/recover', { body: { username: F.username, code: r.j.code, password: 'admin123' } }); ok(r.s === 200, 'P the admin-issued code works');
+    let lim = 0; for (let i = 0; i < 7; i++) { const x = await req('api/recover', { body: { username: F.username, code: 'ZZZZ-ZZZZ-ZZZZ', password: 'xxxxxx' } }); if (x.s === 429) lim++; }
+    ok(lim > 0, 'N guessing recovery codes is rate-limited');
+  }
+
+  // ---------- visiting rooms, trading, stealing ----------
+  {
+    const H1 = await user({ name: 'Host Hauwa', gender: 'F', hall: 'VH' }), G1 = await user({ name: 'Guest Gift', gender: 'F', hall: 'FH' }), M1 = await user({ name: 'Male Mike', gender: 'M' }), X1 = await user({ name: 'Stranger Sade', gender: 'F' });
+    for (const [a, b] of [[H1, G1], [H1, M1]]) { await req('api/friend', { token: a.token, body: { to: b.id } }); await req('api/friend', { token: b.token, body: { to: a.id } }); }
+    r = await req('api/room/invite', { token: H1.token, body: { to: X1.id } }); ok(r.s === 400 && /friends/.test(r.j.error), 'N only friends can be invited to your room');
+    r = await req('api/room/invite', { token: H1.token, body: { to: M1.id } }); ok(r.s === 400 && /opposite gender/.test(r.j.error), "N the opposite gender cannot be invited into a hall room");
+    const wg = await sock(G1.token); await wg.wait(m => m.t === 'hello');
+    wg.send({ t: 'join', scene: `lobby:${H1.hall}`, x: 0, z: 0 }); ok(!!(await wg.wait(m => m.t === 'notice' && /own hall/.test(m.text))), 'N without an invite you cannot enter another hall');
+    r = await req('api/room/invite', { token: H1.token, body: { to: G1.id } }); ok(r.s === 200, 'P invite a friend to your room');
+    ok(!!(await wg.wait(m => m.t === 'notice' && m.kind === 'roomInvite' && m.room === H1.room)), 'P the friend gets the room invite live');
+    r = await req('api/room/accept', { token: X1.token, body: { from: H1.id } }); ok(r.s === 400, 'N someone else cannot use the invite');
+    r = await req('api/room/accept', { token: G1.token, body: { from: H1.id } }); ok(r.s === 200 && r.j.room === H1.room, 'P accept the invite');
+    wg.send({ t: 'join', scene: `room:${H1.hall}:${H1.room}`, x: 0, z: 0 }); const sc = await wg.wait(m => m.t === 'scene'); ok(sc?.scene === `room:${H1.hall}:${H1.room}`, 'P the guest can enter the host\'s room', JSON.stringify(sc));
+    wg.send({ t: 'join', scene: `room:${H1.hall}:Z99`, x: 0, z: 0 }); ok(!!(await wg.wait(m => m.t === 'notice' && /not your room/.test(m.text))), 'N the pass only opens that one room');
+    // trades
+    r = await req('api/trade/offer', { token: H1.token, body: { to: X1.id, item: 'soap', n: 1, price: 0 } }); ok(r.s === 400, 'N trade only with friends');
+    r = await req('api/trade/offer', { token: H1.token, body: { to: G1.id, item: 'phone', n: 1, price: 0 } }); ok(r.s === 400, 'N cannot trade items that are not tradable');
+    r = await req('api/trade/offer', { token: H1.token, body: { to: G1.id, item: 'soap', n: 99, price: 0 } }); ok(r.s === 400, 'N trade amount is limited');
+    r = await req('api/trade/offer', { token: H1.token, body: { to: G1.id, item: 'soap', n: 2, price: 600 } }); ok(r.s === 200, 'P offer 2 soap for ₦600'); const t1 = r.j.id;
+    ok(!!(await wg.wait(m => m.t === 'notice' && m.kind === 'trade')), 'P the friend is told about the offer live');
+    r = await req('api/trades', { token: G1.token }); ok(r.j.trades?.some(t => t.id === t1 && !t.mine && t.price === 600 && t.itemName === 'Bathing soap'), 'P the offer shows in their trades');
+    r = await req(`api/trade/${t1}/accept`, { token: X1.token, body: {} }); ok(r.s === 403, 'N someone else cannot accept the offer');
+    const w0 = (await req('api/wallet', { token: G1.token })).j.balance;
+    r = await req(`api/trade/${t1}/accept`, { token: G1.token, body: {} }); ok(r.s === 200, 'P accept and pay from the DU Wallet', JSON.stringify(r.j));
+    const w1 = (await req('api/wallet', { token: G1.token })).j.balance; ok(w0 - w1 === 600, 'P the buyer paid ₦600', `${w0} -> ${w1}`);
+    r = await req('api/items/claim', { token: G1.token, body: {} }); ok(r.j.items?.some(x => x.item === 'soap' && x.n === 2), 'P the buyer receives the 2 soap', JSON.stringify(r.j));
+    r = await req('api/items/claim', { token: G1.token, body: {} }); ok(r.j.items?.length === 0, 'N items are delivered only once');
+    r = await req('api/transfers/claim', { token: H1.token, body: {} }); ok(r.j.tx?.some(t => t.amount === 600), 'P the seller gets the ₦600');
+    r = await req(`api/trade/${t1}/accept`, { token: G1.token, body: {} }); ok(r.s === 400, 'N an offer cannot be accepted twice');
+    r = await req('api/trade/offer', { token: H1.token, body: { to: G1.id, item: 'garri', n: 3, price: 0 } }); const t2 = r.j.id;
+    r = await req(`api/trade/${t2}/decline`, { token: G1.token, body: {} }); ok(r.s === 200, 'P decline an offer');
+    r = await req('api/items/claim', { token: H1.token, body: {} }); ok(r.j.items?.some(x => x.item === 'garri' && x.n === 3 && x.why === 'returned'), 'P declined items come back to the seller');
+    r = await req('api/trade/offer', { token: H1.token, body: { to: G1.id, item: 'noodles', n: 1, price: 900000 } }); ok(r.s === 400, 'N price is capped');
+    r = await req('api/trade/offer', { token: H1.token, body: { to: G1.id, item: 'noodles', n: 1, price: 99999 } }); const t3 = r.j.id;
+    r = await req(`api/trade/${t3}/accept`, { token: G1.token, body: {} }); ok(r.s === 400 && /DU Wallet/.test(r.j.error), 'N cannot buy with money you do not have', JSON.stringify(r.j));
+    r = await req(`api/trade/${t3}/cancel`, { token: G1.token, body: {} }); ok(r.s === 403, 'N only the seller can cancel');
+    r = await req(`api/trade/${t3}/cancel`, { token: H1.token, body: {} }); ok(r.s === 200, 'P the seller cancels an offer');
+    // stealing
+    const wh = await sock(H1.token); await wh.wait(m => m.t === 'hello');
+    await req('api/state', { token: H1.token, method: 'PUT', body: { state: { inv: { soap: 3, biscuit: 1 } } } });
+    r = await req('api/steal', { token: G1.token, body: { victim: H1.id, skill: 1 } }); ok(r.s === 400, 'N cannot steal from someone who is not in the room with you');
+    wh.send({ t: 'join', scene: `room:${H1.hall}:${H1.room}`, x: 1, z: 1 }); await wh.wait(m => m.t === 'scene'); await sleep(150);
+    r = await req('api/steal', { token: G1.token, body: { victim: H1.id, skill: 1 } });
+    ok(r.s === 200 && (r.j.ok ? ['soap', 'biscuit'].includes(r.j.got) : r.j.caught), 'P a steal attempt either succeeds with a real item or gets caught', JSON.stringify(r.j));
+    const note = await wh.wait(m => m.t === 'notice' && m.kind === 'theft'); ok(!!note, 'P the victim is told');
+    if (r.j.caught) ok(note.thief?.id === G1.id, 'P a caught thief is named to the victim'); else ok(!note.thief, 'P a clean theft stays anonymous');
+    r = await req('api/steal', { token: G1.token, body: { victim: H1.id, skill: 1 } }); ok(r.s === 429, 'N you must lie low after a theft attempt');
+    if (note && !note.thief) { r = await req('api/items/claim', { token: H1.token, body: {} }); ok(r.j.items?.some(x => x.n === -1 && x.why === 'theft'), 'P the victim loses the item'); }
+    // gems
+    r = await req('api/gems/found', { token: G1.token, body: {} }); ok(r.s === 200 && r.j.found >= 1, 'P gem finds are counted for the whole campus');
+    [wg, wh].forEach(w => w.close());
   }
 
   // ---------- leaderboard ----------

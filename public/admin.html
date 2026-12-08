@@ -111,7 +111,7 @@ input:focus{outline:0;border-color:var(--ok)}
         var u = (await api('users?q=' + encodeURIComponent(v._q || ''))).users;
         $('#ul').innerHTML = u.length ? u.map(function (x) {
           return '<div class="item"><div><b>' + esc(x.name) + '</b> <span class="meta">@' + esc(x.uname) + ' · #' + x.id + '</span>' + (x.online ? '<span class="tag on">Online</span>' : '') + (x.banned ? '<span class="tag red">Banned</span>' : '') +
-            '<div class="meta">' + esc(x.dept) + ' · ' + x.level + 'L · ' + esc(x.hall) + ' ' + esc(x.room) + ' · joined ' + when(x.created) + '</div></div><div class="acts">' + sdcBtn(x.id) + banBtn(x.id, x.banned) + '<button class="btn sm red" type="button" data-delu="' + x.id + '" data-un="' + esc(x.uname) + '">Delete account</button></div></div>';
+            '<div class="meta">' + esc(x.dept) + ' · ' + x.level + 'L · ' + esc(x.hall) + ' ' + esc(x.room) + ' · joined ' + when(x.created) + '</div></div><div class="acts">' + sdcBtn(x.id) + banBtn(x.id, x.banned) + '<button class="btn sm ghost" type="button" data-rc="' + x.id + '">Recovery code</button>' + '<button class="btn sm red" type="button" data-delu="' + x.id + '" data-un="' + esc(x.uname) + '">Delete account</button></div></div>';
         }).join('') : '<p class="empty">No players found.</p>';
       }
       if (t === 'elections') {
@@ -139,6 +139,10 @@ input:focus{outline:0;border-color:var(--ok)}
         if (on && !confirm('Ban this player? They are logged out at once and cannot log back in.')) return;
         b.disabled = true; toast((await api('ban', { id: +b.dataset.ban, on: on })).msg);
       } else if (b.dataset.res) { b.disabled = true; await api('reports/' + b.dataset.res + '/resolve', {}); toast('Report resolved.'); }
+      else if (b.dataset.rc) {
+        if (!confirm('Make a new one-time recovery code for this player? Their old code stops working. Only give it to the player in person after checking who they are.')) return;
+        var rr = await api('users/' + b.dataset.rc + '/recovery', {}); if (rr.code) prompt(rr.msg + '\n\nCopy the code:', rr.code);
+      }
       else if (b.dataset.sdc) {
         var why = prompt('Send this player before the Student Disciplinary Committee. In the game they must attend a hearing at the Senate Building.\n\nWhat did they do?', b.dataset.why || '');
         if (!why || !why.trim()) return; b.disabled = true; toast((await api('sdc', { id: +b.dataset.sdc, reason: why.trim() })).msg);

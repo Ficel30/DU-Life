@@ -48,6 +48,7 @@ function fileStore(file) {
   try { d = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { }
   d.tx = d.tx || []; d.posts = d.posts || []; d.likes = d.likes || []; d.pseq = d.pseq || 1;
   d.elections = d.elections || []; d.cands = d.cands || []; d.votes = d.votes || []; d.eseq = d.eseq || 1;
+  d.trades = d.trades || []; d.thefts = d.thefts || []; d.tseq = d.tseq || 1;
   let t = null; const save = () => { clearTimeout(t); t = setTimeout(() => fs.writeFile(file, JSON.stringify(d), () => { }), 400); };
   const key = (a, b) => a < b ? [a, b] : [b, a];
   return {
@@ -82,6 +83,7 @@ function fileStore(file) {
       d.users = d.users.filter(u => u.id !== id); d.rels = d.rels.filter(r => r.a !== id && r.b !== id); d.msgs = d.msgs.filter(m => m.a !== id && m.b !== id);
       d.posts = d.posts.filter(p => p.uid !== id); d.likes = d.likes.filter(l => l.uid !== id && !pids.has(l.pid)); d.tx = d.tx.filter(t => t.src !== id && t.dst !== id); d.blocks = d.blocks.filter(b => b.a !== id && b.b !== id);
       d.cands = d.cands.filter(c => c.uid !== id); d.votes = d.votes.filter(v => v.voter !== id && v.cand !== id);
+      d.trades = d.trades.filter(t => t.src !== id && t.dst !== id); d.thefts = d.thefts.filter(t => t.thief !== id && t.victim !== id);
       save();
     },
     async receivedToday(dst) { const since = Date.now() - 864e5; return d.tx.filter(t => t.dst === dst && t.ts > since).reduce((a, t) => a + t.amount, 0); },
@@ -102,6 +104,21 @@ function fileStore(file) {
     async myCand(uid) { return d.cands.find(c => c.uid === uid && d.elections.some(e => e.id === c.eid && e.status === 'open')) || null; },
     async vote(eid, voter, cand) { if (d.votes.some(v => v.eid === eid && v.voter === voter)) return false; d.votes.push({ eid, voter, cand }); save(); return true; },
     async myVote(eid, voter) { return d.votes.find(v => v.eid === eid && v.voter === voter)?.cand || null; },
+    async tradeAdd(o) { const t = { id: d.tseq++, ...o, status: 'open', created: Date.now(), csrc: false, cdst: false }; d.trades.push(t); save(); return t; },
+    async tradeGet(id) { return d.trades.find(t => t.id === id) || null; },
+    async tradeSetIf(id, from, status) { const t = d.trades.find(x => x.id === id && x.status === from); if (!t) return false; t.status = status; save(); return true; },
+    async tradesFor(uid) { const old = Date.now() - 864e5; for (const t of d.trades) if (t.status === 'open' && t.created < old) t.status = 'expired'; return d.trades.filter(t => (t.src === uid || t.dst === uid) && t.created > Date.now() - 7 * 864e5).slice(-50).reverse(); },
+    async openTrades(uid) { return d.trades.filter(t => t.src === uid && t.status === 'open').length; },
+    async theftAdd(o) { const t = { id: d.tseq++, ...o, created: Date.now(), cthief: false, cvictim: false }; d.thefts.push(t); save(); return t; },
+    async theftsSince(field, uid, since) { return d.thefts.filter(t => t[field] === uid && t.created > since).length; },
+    async claimItems(uid) {
+      const out = [], old = Date.now() - 864e5;
+      for (const t of d.trades) { if (t.status === 'open' && t.created < old) t.status = 'expired';
+        if (t.status === 'done' && t.dst === uid && !t.cdst) { t.cdst = true; out.push({ item: t.item, n: t.n, why: 'trade' }); }
+        if (['declined', 'cancelled', 'expired'].includes(t.status) && t.src === uid && !t.csrc) { t.csrc = true; out.push({ item: t.item, n: t.n, why: 'returned' }); } }
+      for (const t of d.thefts) { if (!t.ok) continue; if (t.thief === uid && !t.cthief) { t.cthief = true; out.push({ item: t.item, n: t.n, why: 'stolen' }); } if (t.victim === uid && !t.cvictim) { t.cvictim = true; out.push({ item: t.item, n: -t.n, why: 'theft' }); } }
+      if (out.length) save(); return out;
+    },
     async holders() { const m = {}; for (const e of d.elections) if (e.status === 'closed' && e.winner) m[e.pos + '|' + e.dept] = e; return Object.values(m); }
   };
 }
@@ -127,7 +144,11 @@ async function pgStore(url) {
     create table if not exists elections(id serial primary key, pos text, dept text, starts bigint, ends bigint, status text, winner int, wname text);
     create index if not exists elections_open on elections(pos, dept, status);
     create table if not exists cands(eid int, uid int, name text, slogan text, ts bigint, dq boolean default false, primary key(eid, uid));
-    create table if not exists votes(eid int, voter int, cand int, primary key(eid, voter));`);
+    create table if not exists votes(eid int, voter int, cand int, primary key(eid, voter));
+    alter table users add column if not exists rcode text;
+    create table if not exists trades(id serial primary key, src int, dst int, item text, n int, price int, status text, created bigint, csrc boolean default false, cdst boolean default false);
+    create index if not exists trades_src on trades(src); create index if not exists trades_dst on trades(dst);
+    create table if not exists thefts(id serial primary key, thief int, victim int, item text, n int, ok boolean, created bigint, cthief boolean default false, cvictim boolean default false);`);
   const q = (s, p) => pool.query(s, p).then(r => r.rows);
   const key = (a, b) => a < b ? [a, b] : [b, a];
   return {
@@ -161,7 +182,7 @@ async function pgStore(url) {
       const c = await pool.connect();
       try {
         await c.query('begin');
-        for (const sql of ['delete from cands where uid=$1', 'delete from votes where voter=$1 or cand=$1', 'delete from likes where uid=$1 or pid in (select id from posts where uid=$1)', 'delete from posts where uid=$1', 'delete from msgs where a=$1 or b=$1', 'delete from rels where a=$1 or b=$1', 'delete from tx where src=$1 or dst=$1', 'delete from blocks where a=$1 or b=$1', 'delete from users where id=$1']) await c.query(sql, [id]);
+        for (const sql of ['delete from trades where src=$1 or dst=$1', 'delete from thefts where thief=$1 or victim=$1', 'delete from cands where uid=$1', 'delete from votes where voter=$1 or cand=$1', 'delete from likes where uid=$1 or pid in (select id from posts where uid=$1)', 'delete from posts where uid=$1', 'delete from msgs where a=$1 or b=$1', 'delete from rels where a=$1 or b=$1', 'delete from tx where src=$1 or dst=$1', 'delete from blocks where a=$1 or b=$1', 'delete from users where id=$1']) await c.query(sql, [id]);
         await c.query('commit');
       } catch (e) { await c.query('rollback'); throw e; } finally { c.release(); }
     },
@@ -170,6 +191,21 @@ async function pgStore(url) {
     async posts(me, before) { return q(`select p.*, (select count(*)::int from likes l where l.pid=p.id) likes, exists(select 1 from likes l where l.pid=p.id and l.uid=$1) liked from posts p ${before ? 'where p.id < $2' : ''} order by p.id desc limit 40`, before ? [me, before] : [me]); },
     async post(id) { return int(id) ? (await q('select * from posts where id=$1', [int(id)]))[0] || null : null; },
     async delPost(id) { await q('delete from likes where pid=$1', [id]); await q('delete from posts where id=$1', [id]); },
+    async tradeAdd(o) { return (await q("insert into trades(src,dst,item,n,price,status,created) values($1,$2,$3,$4,$5,'open',$6) returning *", [o.src, o.dst, o.item, o.n, o.price, Date.now()]))[0]; },
+    async tradeGet(id) { return (await q('select * from trades where id=$1', [id]))[0] || null; },
+    async tradeSetIf(id, from, status) { return (await q('update trades set status=$3 where id=$1 and status=$2 returning id', [id, from, status])).length > 0; },
+    async tradesFor(uid) { await q("update trades set status='expired' where status='open' and created<$1", [Date.now() - 864e5]); return q('select * from trades where (src=$1 or dst=$1) and created>$2 order by id desc limit 50', [uid, Date.now() - 7 * 864e5]); },
+    async openTrades(uid) { return +(await q("select count(*)::int n from trades where src=$1 and status='open'", [uid]))[0].n; },
+    async theftAdd(o) { return (await q('insert into thefts(thief,victim,item,n,ok,created) values($1,$2,$3,$4,$5,$6) returning *', [o.thief, o.victim, o.item, o.n, o.ok, Date.now()]))[0]; },
+    async theftsSince(field, uid, since) { return +(await q(`select count(*)::int n from thefts where ${field === 'thief' ? 'thief' : 'victim'}=$1 and created>$2`, [uid, since]))[0].n; },
+    async claimItems(uid) {
+      await q("update trades set status='expired' where status='open' and created<$1", [Date.now() - 864e5]);
+      const a = await q("update trades set cdst=true where status='done' and dst=$1 and not cdst returning item, n", [uid]);
+      const b = await q("update trades set csrc=true where status in ('declined','cancelled','expired') and src=$1 and not csrc returning item, n", [uid]);
+      const c = await q('update thefts set cthief=true where ok and thief=$1 and not cthief returning item, n', [uid]);
+      const e = await q('update thefts set cvictim=true where ok and victim=$1 and not cvictim returning item, n', [uid]);
+      return [...a.map(x => ({ ...x, why: 'trade' })), ...b.map(x => ({ ...x, why: 'returned' })), ...c.map(x => ({ ...x, why: 'stolen' })), ...e.map(x => ({ item: x.item, n: -x.n, why: 'theft' }))];
+    },
     async elOpen(pos, dept) { return (await q("select * from elections where pos=$1 and dept=$2 and status='open' order by id limit 1", [pos, dept]))[0] || null; },
     async elCreate(pos, dept, starts, ends) { return (await q("insert into elections(pos,dept,starts,ends,status) values($1,$2,$3,$4,'open') returning *", [pos, dept, starts, ends]))[0]; },
     async elById(id) { return (await q('select * from elections where id=$1', [id]))[0] || null; },
@@ -258,7 +294,28 @@ app.post('/api/register', wrap(async (req, res) => {
   if (await store.userByName(uname)) return res.status(400).json({ error: 'That username is taken.' });
   const u = await store.createUser({ uname, name, pass: hashPw(String(b.password)), gender: b.gender, dob: String(b.dob).slice(0, 10), dept: b.dept, level, hall: hall.id, room, look: JSON.stringify(cleanLook(b.look, b.gender)), state: null, created: Date.now(), wallet: WALLET.start, wcredit: Date.now() });
   limited('reg' + ip, LIMITS.signupsPerIp, 3600e3);
-  res.json({ token: makeToken(u.id), user: me(u), state: null });
+  const recovery = await newRecovery(u.id);
+  res.json({ token: makeToken(u.id), user: me(u), state: null, recovery });
+}));
+// Forgot password: every account has a one-time recovery code (shown at sign-up, renewable in Settings,
+// and an admin can issue a new one). The code is stored hashed, like a password.
+const genCode = () => { const A = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789', b = crypto.randomBytes(12); let s2 = ''; for (let i = 0; i < 12; i++) s2 += A[b[i] % A.length]; return s2.slice(0, 4) + '-' + s2.slice(4, 8) + '-' + s2.slice(8); };
+async function newRecovery(id) { const code = genCode(); await store.updateUser(id, { rcode: hashPw(code) }); return code; }
+app.post('/api/recover', wrap(async (req, res) => {
+  const ip = ipOf(req), uname = clean(req.body?.username, 20).toLowerCase(), code = String(req.body?.code || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+  if (over('recip' + ip, 10, 3600e3) || over('recu' + uname, 5, 3600e3)) return res.status(429).json({ error: 'Too many tries. Wait an hour and try again.' });
+  const pw = req.body?.password;
+  if (typeof pw !== 'string' || pw.length < 6 || pw.length > 100) return res.status(400).json({ error: 'New password must be 6 to 100 characters.' });
+  const u = uname && await store.userByName(uname), fmt = code.length === 12 ? code.slice(0, 4) + '-' + code.slice(4, 8) + '-' + code.slice(8) : '';
+  if (!u || !u.rcode || !fmt || !checkPw(fmt, u.rcode)) { limited('recip' + ip, 1e9, 3600e3); limited('recu' + uname, 1e9, 3600e3); return res.status(400).json({ error: 'That username and recovery code do not match.' }); }
+  if (u.banned) return res.status(403).json({ error: 'This account has been banned.' });
+  await store.updateUser(u.id, { pass: hashPw(pw) }); const recovery = await newRecovery(u.id);
+  res.json({ ok: true, msg: 'Password changed. You can log in now.', recovery });
+}));
+app.post('/api/recovery/new', auth(async (req, res) => {
+  if (limited('rnew' + req.u.id, 5, 3600e3)) return res.status(429).json({ error: 'Too many tries. Try again later.' });
+  if (!checkPw(String(req.body?.password || '').slice(0, 100), req.u.pass)) return res.status(400).json({ error: 'Wrong password.' });
+  res.json({ ok: true, recovery: await newRecovery(req.u.id) });
 }));
 app.post('/api/login', wrap(async (req, res) => {
   const ip = ipOf(req), uname = clean(req.body?.username, 20).toLowerCase();
@@ -508,6 +565,10 @@ app.post('/api/elections/:id/vote', auth(async (req, res) => {
 }));
 // The SDC: an admin can send a player before the Student Disciplinary Committee in the game.
 app.post('/api/sdc/done', auth(async (req, res) => { await store.updateUser(req.u.id, { sdc: null }); res.json({ ok: true }); }));
+app.post('/api/admin/users/:id/recovery', admin(async (req, res) => {
+  const u = await store.userById(int(req.params.id)); if (!u) return res.status(404).json({ error: 'Player not found.' });
+  res.json({ ok: true, code: await newRecovery(u.id), msg: `New recovery code for @${u.uname}. Give it to them in person; it works once.` });
+}));
 app.post('/api/admin/sdc', admin(async (req, res) => {
   const id = int(req.body?.id), reason = clean(req.body?.reason, 200); const u = await store.userById(id);
   if (!u) return res.status(404).json({ error: 'Player not found.' }); if (!reason) return res.status(400).json({ error: 'Write what the player did.' });
@@ -526,6 +587,96 @@ app.post('/api/admin/elections/:id/:op', admin(async (req, res) => {
   if (op === 'dq') { const uid = int(req.body?.uid); if (!(await store.candDq(e.id, uid, req.body?.on !== false))) return res.status(404).json({ error: 'Candidate not found.' }); return res.json({ ok: true, msg: req.body?.on === false ? 'Candidate reinstated.' : 'Candidate disqualified.' }); }
   res.status(404).json({ error: 'Not found.' });
 }));
+/* ---------------- visiting rooms ---------------- */
+// A friend of the same gender can invite you to their room; the invite works for 30 minutes.
+const roomInv = new Map(), roomPass = new Map(); // invitee -> { host, hall, room, exp }
+const sameG = (a, b) => HALLS.find(h => h.id === a.hall)?.g === HALLS.find(h => h.id === b.hall)?.g;
+app.post('/api/room/invite', auth(async (req, res) => {
+  const to = int(req.body?.to), o = await store.userById(to);
+  if (!o || to === req.u.id) return res.status(400).json({ error: 'Player not found.' });
+  if (relView(await store.rels(req.u.id), req.u.id, to).friend?.status !== 'accepted') return res.status(400).json({ error: 'You can only invite friends to your room.' });
+  if (!sameG(req.u, o)) return res.status(400).json({ error: 'Hall rules: students cannot visit rooms in the opposite gender\'s halls.' });
+  if (limited('rinv' + req.u.id, 10, 3600e3)) return res.status(429).json({ error: 'Too many invites. Try again later.' });
+  roomInv.set(to, { host: req.u.id, hall: req.u.hall, room: req.u.room, exp: Date.now() + 30 * 60e3 });
+  push(to, { t: 'notice', kind: 'roomInvite', from: pub(req.u), hall: req.u.hall, room: req.u.room });
+  res.json({ ok: true, msg: `${o.name} has been invited to your room.` });
+}));
+app.post('/api/room/accept', auth(async (req, res) => {
+  const inv = roomInv.get(req.u.id);
+  if (!inv || inv.host !== int(req.body?.from) || inv.exp < Date.now()) return res.status(400).json({ error: 'That invite has expired.' });
+  roomInv.delete(req.u.id); roomPass.set(req.u.id, inv);
+  const host = await store.userById(inv.host); push(inv.host, { t: 'notice', kind: 'text', text: `${req.u.name} is coming to your room.` });
+  res.json({ ok: true, hall: inv.hall, room: inv.room, host: host ? pub(host) : null });
+}));
+const passFor = (c, hall, room) => { const p = roomPass.get(c.id); return p && p.exp > Date.now() && p.hall === hall && (room == null || p.room === room); };
+
+/* ---------------- trading with friends ---------------- */
+const ITEMS = { soap: 'Bathing soap', det: 'Detergent', garri: 'Garri pack', cereal: 'Cornflakes and milk', noodles: 'Noodles', biscuit: 'Biscuits and juice', stock: 'Snack pack' };
+const tradeView = (t, me2, names) => ({ id: t.id, item: t.item, itemName: ITEMS[t.item] || t.item, n: t.n, price: +t.price, status: t.status, mine: t.src === me2, other: { id: t.src === me2 ? t.dst : t.src, name: names[t.src === me2 ? t.dst : t.src] || 'Someone' }, created: +t.created });
+app.post('/api/trade/offer', auth(async (req, res) => {
+  const to = int(req.body?.to), item = String(req.body?.item || ''), n = int(req.body?.n), price = int(req.body?.price);
+  if (!Object.hasOwn(ITEMS, item)) return res.status(400).json({ error: 'You cannot trade that.' });
+  if (!(n >= 1 && n <= 20)) return res.status(400).json({ error: 'Trade between 1 and 20 at a time.' });
+  if (!(price >= 0 && price <= 100000)) return res.status(400).json({ error: 'Price must be between ₦0 (a gift) and ₦100,000.' });
+  const o = await store.userById(to); if (!o || to === req.u.id) return res.status(400).json({ error: 'Player not found.' });
+  if (relView(await store.rels(req.u.id), req.u.id, to).friend?.status !== 'accepted') return res.status(400).json({ error: 'You can only trade with friends.' });
+  if (await store.openTrades(req.u.id) >= 5) return res.status(400).json({ error: 'You already have 5 open offers. Wait for answers first.' });
+  if (limited('trade' + req.u.id, 20, 3600e3)) return res.status(429).json({ error: 'Too many offers. Try again later.' });
+  const t = await store.tradeAdd({ src: req.u.id, dst: to, item, n, price });
+  push(to, { t: 'notice', kind: 'trade', from: pub(req.u), text: `${req.u.name} offers you ${n} × ${ITEMS[item]} ${price ? 'for ₦' + price.toLocaleString() : 'as a gift'}.` });
+  res.json({ ok: true, id: t.id, msg: `Offer sent to ${o.name}. The items wait with the offer until they answer.` });
+}));
+app.get('/api/trades', auth(async (req, res) => {
+  const l = await store.tradesFor(req.u.id), names = {};
+  for (const t of l) for (const id of [t.src, t.dst]) if (!names[id]) names[id] = (await store.userById(id))?.name || 'Someone';
+  res.json({ trades: l.map(t => tradeView(t, req.u.id, names)) });
+}));
+app.post('/api/trade/:id/:op', auth(async (req, res) => {
+  const t = await store.tradeGet(int(req.params.id)), op = req.params.op; if (!t) return res.status(404).json({ error: 'Offer not found.' });
+  if (op === 'cancel') { if (t.src !== req.u.id) return res.status(403).json({ error: 'Not your offer.' }); if (!(await store.tradeSetIf(t.id, 'open', 'cancelled'))) return res.status(400).json({ error: 'This offer is closed.' }); return res.json({ ok: true, msg: 'Offer cancelled. Your items come back to your locker.' }); }
+  if (t.dst !== req.u.id) return res.status(403).json({ error: 'This offer is not for you.' });
+  if (op === 'decline') { if (!(await store.tradeSetIf(t.id, 'open', 'declined'))) return res.status(400).json({ error: 'This offer is closed.' }); push(t.src, { t: 'notice', kind: 'text', text: `${req.u.name} declined your offer.` }); return res.json({ ok: true, msg: 'Declined.' }); }
+  if (op !== 'accept') return res.status(404).json({ error: 'Not found.' });
+  if (t.status !== 'open' || +t.created < Date.now() - 864e5) return res.status(400).json({ error: 'This offer is closed.' });
+  const price = +t.price, seller = await store.userById(t.src);
+  if (price > 0) {
+    if ((Date.now() - (+req.u.created || 0)) / 3600e3 < SEND_MIN_AGE_H) return res.status(400).json({ error: `New accounts can pay for things after ${SEND_MIN_AGE_H} hours.` });
+    const bal = await settleWallet(req.u); if (price > bal) return res.status(400).json({ error: `You need ₦${price.toLocaleString()} in your DU Wallet. You have ₦${bal.toLocaleString()}.` });
+    if (await store.receivedToday(t.src) + price > WALLET.recvPerDay) return res.status(400).json({ error: `${seller?.name || 'The seller'} has received the daily limit. Try again tomorrow.` });
+  }
+  if (!(await store.tradeSetIf(t.id, 'open', 'done'))) return res.status(400).json({ error: 'This offer is closed.' });
+  if (price > 0) { const left = await store.debitWallet(req.u.id, price); if (left === false) { await store.tradeSetIf(t.id, 'done', 'open'); return res.status(400).json({ error: 'Not enough in your DU Wallet.' }); } await store.addTx(req.u.id, t.src, price, `Trade: ${t.n} × ${ITEMS[t.item]}`); push(t.src, { t: 'money', from: req.u.name, amount: price, note: 'Trade' }); }
+  push(t.src, { t: 'notice', kind: 'text', text: `${req.u.name} accepted your offer of ${t.n} × ${ITEMS[t.item]}.` });
+  res.json({ ok: true, msg: `Deal! ${t.n} × ${ITEMS[t.item]} ${price ? 'bought' : 'received'}.` });
+}));
+app.post('/api/items/claim', auth(async (req, res) => res.json({ items: (await store.claimItems(req.u.id)).map(x => ({ item: x.item, n: +x.n, why: x.why, name: ITEMS[x.item] || x.item })) })));
+
+/* ---------------- stealing (a challenge with consequences) ---------------- */
+// Only in a room, from a player who is there with you. The server decides if you get away with it.
+app.post('/api/steal', auth(async (req, res) => {
+  const c = clients.get(req.u.id), v = clients.get(int(req.body?.victim)), skill = Math.max(0, Math.min(1, +req.body?.skill || 0));
+  if (!c?.scene || !v || v.id === c.id || v.scene !== c.scene || !c.scene.startsWith('room:')) return res.status(400).json({ error: 'You can only try this in a room, with them there.' });
+  if (Math.hypot(v.x - c.x, v.z - c.z) > 8) return res.status(400).json({ error: 'Get closer first.' });
+  if (limited('steal' + c.id, 1, 15 * 60e3)) return res.status(429).json({ error: 'Lie low for a while. Try again in 15 minutes.' });
+  if (await store.theftsSince('victim', v.id, Date.now() - 864e5) >= 3) return res.status(400).json({ error: 'They are watching their things closely today.' });
+  const vu = await store.userById(v.id), st = stateOf(vu), have = Object.keys(ITEMS).filter(k => k !== 'stock' && (+st.inv?.[k] || 0) > 0);
+  if (!have.length) return res.status(400).json({ error: 'There is nothing worth taking in their locker.' });
+  const item = have[crypto.randomInt(have.length)], ok = Math.random() < 0.15 + 0.55 * skill;
+  await store.theftAdd({ thief: c.id, victim: v.id, item, n: 1, ok });
+  if (ok) { push(v.id, { t: 'notice', kind: 'theft', text: `Someone took 1 × ${ITEMS[item]} from your locker!` }); return res.json({ ok: true, got: item, name: ITEMS[item], msg: `You slipped 1 × ${ITEMS[item]} into your bag. Nobody saw.` }); }
+  push(v.id, { t: 'notice', kind: 'theft', text: `You caught ${req.u.name} trying to take your ${ITEMS[item]}!`, thief: pub(req.u) });
+  res.json({ ok: false, caught: true, msg: `${vu.name} caught you with your hand in their locker!` });
+}));
+
+/* ---------------- daily gem hunt (a shared counter) ---------------- */
+const gemDay = { d: '', n: 0 };
+app.post('/api/gems/found', auth(async (req, res) => {
+  const d = new Date(Date.now() + 3600e3).toISOString().slice(0, 10); if (gemDay.d !== d) { gemDay.d = d; gemDay.n = 0; }
+  if (!limited('gem' + req.u.id + d, 12, 864e5)) gemDay.n++;
+  res.json({ found: gemDay.n });
+}));
+app.get('/api/gems', auth(async (req, res) => { const d = new Date(Date.now() + 3600e3).toISOString().slice(0, 10); res.json({ found: gemDay.d === d ? gemDay.n : 0 }); }));
+
 // Top students by XP (from their saves). Cached for a minute so it stays cheap.
 let lbCache = { t: 0, all: [] };
 app.get('/api/leaderboard', auth(async (req, res) => {
@@ -601,8 +752,9 @@ wss.on('connection', async (ws, req) => {
     const xz = v => { v = Number(v); return Number.isFinite(v) ? Math.max(-500, Math.min(500, v)) : 0; };
     if (m.t === 'join') {
       const sc = String(m.scene || ''); if (!SCENE_RE.test(sc)) return;
-      if (sc.startsWith('room:') && sc !== `room:${c.hall}:${c.room}`) return send(c, { t: 'notice', kind: 'text', text: 'That is not your room.' });
-      if (sc.startsWith('lobby:') && sc !== `lobby:${c.hall}`) return send(c, { t: 'notice', kind: 'text', text: 'You can only enter your own hall of residence.' });
+      const pp = sc.split(':');
+      if (sc.startsWith('room:') && sc !== `room:${c.hall}:${c.room}` && !passFor(c, pp[1], pp[2])) return send(c, { t: 'notice', kind: 'text', text: 'That is not your room.' });
+      if (sc.startsWith('lobby:') && sc !== `lobby:${c.hall}` && !passFor(c, pp[1])) return send(c, { t: 'notice', kind: 'text', text: 'You can only enter your own hall of residence.' });
       leave(c); c.scene = sc; c.x = xz(m.x); c.z = xz(m.z); c.ry = xz(m.ry);
       if (!scenes.has(sc)) scenes.set(sc, new Set()); const s = scenes.get(sc);
       send(c, { t: 'scene', scene: sc, players: [...s].map(i => clients.get(i)).filter(o => o && !c.blocks.has(o.id)).map(view) });

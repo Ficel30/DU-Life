@@ -150,6 +150,47 @@ console.log('\n8. Elections, SDC and sessions');
   [a, b, t].forEach(w => w.close());
 }
 
+// 8. NEW: forgot password, room visits, trades, stealing, gems
+console.log('\n8. Recovery, room visits, trades, stealing');
+{
+  const v = await mkuser({ name: 'Victim' }), a = await mkuser({ name: 'Attacker' }), f = await mkuser({ name: 'Friend' });
+  // recovery code brute force and leaks
+  let blocked = false; for (let i = 0; i < 12; i++) { const r = await api('api/recover', { body: { username: v.username, code: 'AAAA-AAAA-AAA' + (i % 9), password: 'pwned123' } }); if (r.s === 429) { blocked = true; break; } }
+  if (!blocked) hit('HIGH', 'Recovery code brute force', '12 guesses allowed without a limit'); else safe('recovery code guessing is rate-limited');
+  const me = await api('api/me', { token: v.token }); if (JSON.stringify(me.j).match(/rcode|[A-Z2-9]{4}-[A-Z2-9]{4}-[A-Z2-9]{4}/)) hit('HIGH', 'Recovery code leak', '/api/me returns the recovery code'); else safe('recovery code never returned by /api/me');
+  const pub = await api('api/user/' + v.id, { token: a.token }); if (JSON.stringify(pub.j).match(/rcode|recovery/)) hit('HIGH', 'Recovery code leak', 'public profile includes it'); else safe('public profile hides recovery data');
+  const rn = await api('api/recovery/new', { token: a.token, body: {} }); if (rn.s === 200) hit('HIGH', 'Recovery code without password', 'a stolen session can mint a recovery code'); else safe('new recovery code needs the current password');
+  const ad = await api(`api/admin/users/${v.id}/recovery`, { body: {}, headers: { 'X-Admin-Key': 'guess' } }); if (ad.s === 200) hit('CRIT', 'Admin recovery without key', ''); else safe('admin recovery code needs the real key');
+  // room passes
+  const ws = await sock(a.token); await sleep(150); ws.send({ t: 'join', scene: `room:${v.hall}:${v.room}`, x: 0, z: 0 }); await sleep(300);
+  if (ws.got.some(m => m.t === 'scene' && m.scene === `room:${v.hall}:${v.room}`)) hit('HIGH', 'Room entry without invite', 'entered another student\'s room'); else safe('cannot enter a room without an invite');
+  const ra = await api('api/room/accept', { token: a.token, body: { from: v.id } }); if (ra.s === 200) hit('HIGH', 'Forged room accept', 'accepted an invite that was never sent'); else safe('cannot accept an invite that was not sent');
+  const self = await api('api/room/invite', { token: a.token, body: { to: a.id } }); if (self.s === 200) hit('LOW', 'Self invite', ''); else safe('cannot invite yourself');
+  // trades: not friends, bad numbers, self-acceptance
+  for (const [x, y] of [[a, f]]) { await api('api/friend', { token: x.token, body: { to: y.id } }); await api('api/friend', { token: y.token, body: { to: x.id } }); }
+  const nf = await api('api/trade/offer', { token: a.token, body: { to: v.id, item: 'soap', n: 1, price: 0 } }); if (nf.s === 200) hit('MED', 'Trade spam to strangers', ''); else safe('trades only between friends');
+  for (const body of [{ n: -5, price: 0 }, { n: 1, price: -1000 }, { n: 1.5, price: 0 }, { n: '1e9', price: 0 }, { n: 1, price: 1e12 }, { n: 1, price: 0, item: '__proto__' }, { n: 1, price: 0, item: 'phone' }]) {
+    const r = await api('api/trade/offer', { token: a.token, body: { to: f.id, item: 'soap', ...body } });
+    if (r.s === 200) { const t = (await api('api/trades', { token: f.token })).j.trades?.find(t => t.id === r.j.id); if (!t || t.n < 1 || t.n > 20 || t.price < 0 || t.price > 100000 || !['soap', 'det', 'garri', 'cereal', 'noodles', 'biscuit', 'stock'].includes(t.item)) hit('HIGH', 'Bad trade accepted', JSON.stringify(body)); else safe(`odd trade input cleaned (${JSON.stringify(body)})`); await api(`api/trade/${r.j.id}/cancel`, { token: a.token, body: {} }); }
+    else safe(`bad trade refused (${JSON.stringify(body)})`);
+  }
+  const t1 = (await api('api/trade/offer', { token: a.token, body: { to: f.id, item: 'soap', n: 1, price: 100 } })).j.id;
+  const own = await api(`api/trade/${t1}/accept`, { token: a.token, body: {} }); if (own.s === 200) hit('HIGH', 'Self-accept trade', 'seller accepted their own offer'); else safe('seller cannot accept their own offer');
+  const race = await Promise.all([1, 2, 3, 4, 5].map(() => api(`api/trade/${t1}/accept`, { token: f.token, body: {} })));
+  const wins = race.filter(r => r.s === 200).length; if (wins > 1) hit('CRIT', 'Trade double-accept race', `${wins} accepts went through`); else safe(`trade accept is atomic (${wins} of 5 parallel accepts)`);
+  const cl = await Promise.all([1, 2, 3].map(() => api('api/items/claim', { token: f.token, body: {} }))); const items = cl.reduce((s, r) => s + (r.j.items || []).reduce((q, x) => q + x.n, 0), 0);
+  if (items > 1) hit('CRIT', 'Item duplication', `${items} items from one trade`); else safe(`items delivered once (${items})`);
+  let made = 0; for (let i = 0; i < 8; i++) if ((await api('api/trade/offer', { token: a.token, body: { to: f.id, item: 'garri', n: 1, price: 0 } })).s === 200) made++;
+  if (made > 5) hit('MED', 'Trade flood', `${made} open offers`); else safe(`open offers capped (${made})`);
+  // stealing
+  const st = await api('api/steal', { token: a.token, body: { victim: v.id, skill: 99 } }); if (st.s === 200) hit('HIGH', 'Remote theft', 'stole without being in the room'); else safe('stealing needs you in the same room');
+  const ss = await api('api/steal', { token: a.token, body: { victim: a.id, skill: 1 } }); if (ss.s === 200 && ss.j.ok) hit('LOW', 'Self theft', ''); else safe('cannot steal from yourself');
+  // gems
+  const g0 = (await api('api/gems', { token: a.token })).j.found; for (let i = 0; i < 40; i++) await api('api/gems/found', { token: a.token, body: {} });
+  const g = (await api('api/gems', { token: a.token })).j.found - g0; if (g > 12) hit('LOW', 'Gem counter inflation', `${g} finds counted from one player`); else safe(`gem finds per player capped (${g} of 40 counted)`);
+  ws.ws.close();
+}
+
 // 7. HEADERS / CSP
 console.log('\n7. Response headers');
 {

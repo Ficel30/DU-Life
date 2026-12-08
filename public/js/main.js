@@ -4,11 +4,12 @@ import { HALLS, DEPTS, FACULTIES, SKINS, HAIR_M, HAIR_F, TOPS, LEVELS, ROOMS, RO
 import { buildCampus, BUILDINGS, ZONES, BOUNDS, NODES, EDGES, drawMinimap } from './world.js';
 import { buildInterior } from './interiors.js';
 import { createAvatar } from './avatar.js';
-import { createSim, freshState, STARTS, PALS, naira, DAYS, SEMS, clock, cls, clamp } from './sim.js';
+import { createSim, freshState, STARTS, PALS, naira, DAYS, SEMS, clock, cls, clamp, SKILLS, lvl, DCH, WCH, INV, ACH } from './sim.js';
+import { RoomEnvironment } from '../vendor/RoomEnvironment.js';
 import { createNet } from './net.js';
 import { createPad } from './pad.js';
 import { match } from './matches.js';
-import { MENUS, plevel, xpFor, mins } from './sim.js';
+import { MENUS, plevel, xpFor, mins, secsOf, hourOf } from './sim.js';
 
 // Vercel Web Analytics only exists on the Vercel site; elsewhere (Render, localhost) its script would 404.
 if (/\.vercel\.app$/.test(location.hostname)) inject();
@@ -24,7 +25,8 @@ const loadStep = (p, t) => { $('#loadB').style.width = p + '%'; if (t) $('#loadT
 const canvas = $('#c');
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
 let quality = 'high'; try { quality = localStorage.getItem(QKEY) || (touch ? 'fast' : 'high'); } catch { }
-function applyQuality() { renderer.setPixelRatio(Math.min(devicePixelRatio, quality === 'high' ? 1.75 : 1)); renderer.shadowMap.enabled = quality === 'high'; sunL.castShadow = quality === 'high'; }
+let envTex = null;
+function applyQuality() { const hd = quality === 'high'; renderer.setPixelRatio(Math.min(devicePixelRatio, hd ? 2 : 1)); renderer.shadowMap.enabled = hd; sunL.castShadow = hd; if (hd && !envTex) { try { envTex = new THREE.PMREMGenerator(renderer).fromScene(new RoomEnvironment(), 0.04).texture; } catch { } } scene.environment = hd ? envTex : null; scene.environmentIntensity = 0.45; }
 renderer.shadowMap.type = THREE.PCFSoftShadowMap; renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = 1.05; renderer.outputColorSpace = THREE.SRGBColorSpace;
 const scene = new THREE.Scene();
 const fogObj = new THREE.Fog('#bfe3f2', 160, 560); scene.fog = fogObj;
@@ -77,7 +79,7 @@ function sfx(kind) {
   const N = { pop: [[660, 0.05]], coin: [[988, 0.06], [1319, 0.1]], level: [[523, 0.1], [659, 0.1], [784, 0.1], [1047, 0.22]], done: [[784, 0.08], [1047, 0.16]], warn: [[440, 0.12], [330, 0.16]], bad: [[220, 0.18]] }[kind] || [[600, 0.05]];
   let t = actx.currentTime; for (const [f, d] of N) { const o = actx.createOscillator(), g = actx.createGain(); o.type = kind === 'bad' || kind === 'warn' ? 'triangle' : 'sine'; o.frequency.value = f; g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(0.12, t + 0.01); g.gain.exponentialRampToValueAtTime(0.0001, t + d); o.connect(g).connect(actx.destination); o.start(t); o.stop(t + d + 0.02); t += d * 0.9; }
 }
-function toast(t, k = '') { const d = document.createElement('div'); d.className = 'toast ' + k; d.textContent = t; if (k === 'warn') sfx('warn'); else if (k === 'ach') sfx('done'); const b = $('#toasts'); b.appendChild(d); while (b.children.length > 3) b.firstChild.remove(); setTimeout(() => d.remove(), 3700); }
+function toast(t, k = '') { if (window.__tl) window.__tl.push(t); const d = document.createElement('div'); d.className = 'toast ' + k; d.textContent = t; if (k === 'warn') sfx('warn'); else if (k === 'ach') sfx('done'); const b = $('#toasts'); b.appendChild(d); while (b.children.length > 3) b.firstChild.remove(); setTimeout(() => d.remove(), 3700); }
 const mq = [];
 function modal(o) { mq.push(o); if (mq.length === 1) showM(); }
 function showM() {
@@ -165,6 +167,7 @@ async function goScene(id, opt = {}) {
     if (kind === 'room' && offline) spawnRoomNpcs(); else spawnExtras(kind);
   }
   if (!inter) scene.background = null;
+  applyView();
   player.root.position.copy(playerPos); player.root.position.y = 0; player.root.rotation.y = playerRy; setAnim('idle');
   net.send({ t: 'join', scene: id, x: playerPos.x, z: playerPos.z, ry: playerRy });
   refresh(); save();
@@ -210,12 +213,12 @@ function spawnExtras(kind) {
 async function enterDoor(d) {
   if (d.zone) return;
   if (d.b.hostel) {
-    if (!offline && d.hall !== acct.hall) {
+    if (!offline && d.hall !== acct.hall && !(visitOk() && visitOk().hall === d.hall)) {
       const h = HALLS.find(x => x.id === d.hall);
       toast(h && h.g !== acct.gender ? `${h.n} is a ${h.g === 'M' ? "men's" : "women's"} hall. You can't go in.` : 'You can only enter your own hall of residence.', 'bad');
       return;
     }
-    if (S.hour >= 22 && !S.curfewHit && d.hall === acct.hall) {
+    if ((S.hour >= 22 || S.hour < 5) && !S.curfewHit && d.hall === acct.hall) {
       await goScene('lobby:' + d.hall);
       modal({ k: "Porter's lodge", t: 'The porter is waiting', x: `"Where are you coming from by this time? Curfew was 10pm." The late book is open on his desk.`, ch: [
         { l: 'Apologise and write your name', f: () => { sim.lateEntry('sorry'); refresh(); } },
@@ -228,6 +231,7 @@ async function enterDoor(d) {
   return goScene('b:' + d.id);
 }
 async function exitInterior() {
+  if (busy && !tog) { stopAct = true; queued = null; for (let i = 0; i < 30 && busy; i++) await new Promise(r => setTimeout(r, 50)); if (busy) return; } // leaving cancels what you were doing
   if (sceneId.startsWith('room:')) { const hall = sceneId.split(':')[1]; return goScene('lobby:' + hall, { at: { x: 5.4, z: -3.8, ry: 0 } }); }
   const id = curBld?.id; const d = campus.doors.find(x => x.id === id);
   return goScene('campus', { door: d });
@@ -249,8 +253,8 @@ const ZSPOTS = (() => { const sp = ZONES.find(z => z.id === 'sports'), ct = ZONE
 }; })();
 /* ---- live inter-department matches: players, ball and a scoreboard at each venue ---- */
 // the hour on screen: while an action plays, the clock moves smoothly from its start to its end
-const dispHour = () => hudAnim ? hudAnim.from.hour + (hudAnim.to.hour - hudAnim.from.hour) * Math.min(1, (performance.now() - hudAnim.t0) / hudAnim.dur) : S.hour;
-const gm = k => match(k, S.day, dispHour(), S.level * 10 + S.sem);
+const dispHour = () => S.hour;
+const gm = k => match(k, S.day, dispHour(), sim.epochDay());
 const KIT = ['#2f6fde', '#d2552d', '#3f9b52', '#7b4fd6', '#e0a800', '#ef5d8c', '#1fa2a8', '#a85f00', '#222a35', '#c9c9c9'];
 const kitOf = code => KIT[[...code].reduce((a, c) => a * 31 + c.charCodeAt(0), 7) % KIT.length];
 const VENUE = (() => { const sp = ZONES.find(z => z.id === 'sports'), ct = ZONES.find(z => z.id === 'court'); return {
@@ -321,7 +325,7 @@ function hotFor(a) {
   const id = a.spot === 'bed' ? myBedSpot() : a.spot;
   return inter.hot.find(h => h.id === id) || inter.hot.find(h => h.id.startsWith(a.spot));
 }
-function waitArrive() { return new Promise(r => { const t0 = performance.now(); const chk = () => { if (!path || performance.now() - t0 > 15000) { path = null; r(); } else requestAnimationFrame(chk); }; chk(); }); }
+function waitArrive() { return new Promise(r => { const t0 = performance.now(); const chk = () => { if (!path || stopAct || performance.now() - t0 > 15000) { path = null; r(); } else requestAnimationFrame(chk); }; chk(); }); }
 function orderMenu(a) {
   const M = MENUS[a.order], q = M.items.map(() => 0);
   const total = () => M.items.reduce((t, it, i) => t + it[1] * q[i], 0), food = () => M.items.reduce((t, it, i) => t + (it[2].food || 0) * q[i], 0);
@@ -333,10 +337,13 @@ function orderMenu(a) {
     } }, { l: 'Cancel' }],
     after: () => { const b = $('#ordB'); b.innerHTML = body(); b.onclick = e => { const p = e.target.closest('[data-p]'), m = e.target.closest('[data-m]'); if (p) q[+p.dataset.p] = Math.min(9, q[+p.dataset.p] + 1); else if (m) q[+m.dataset.m] = Math.max(0, q[+m.dataset.m] - 1); else return; sfx('pop'); b.innerHTML = body(); }; } });
 }
+let queued = null;
 async function runAction(a) {
+  if (busy && !tog && $('#modal').hidden) { queued = a; toast(`Next: ${a.l}`); return; }
   if (busy || !$('#modal').hidden) return;
   const why = sim.reqOf(a); if (why) { toast(why); return; }
   if (a.order) { orderMenu(a); return; }
+  if (a.game) { const sc = await grabGame(a.game === 'shop' ? 'Eyes on the cameras…' : 'Tobi is distracted…', a.game === 'shop' ? 'The security guard is pacing. Pick your moment.' : 'He is on his phone. Grab a spoonful at the right moment.'); if (sc == null) return; const r = sim.npcSteal(a.game, sc); sfx(r.ok ? 'coin' : 'bad'); (r.ok ? toast : t => modal({ k: 'Caught', t: 'Busted!', x: t }))(r.msg, r.ok ? 'good' : 'bad'); refresh(); save(true); return; }
   busy = true;
   try {
     const h = hotFor(a);
@@ -344,25 +351,25 @@ async function runAction(a) {
       // inside a room with a bathroom, go through its doorway instead of through the wall
       const gx = h.x, gz = h.z + (h.pose === 'sleep' ? 1.3 : 0);
       walkPath(gx, gz, true); path.push({ x: gx, z: gz, ghost: true }); // last short step onto the bed, chair or seat
-      await waitArrive(); playerPos.set(h.x, h.y || 0, h.z); playerRy = h.ry;
+      await waitArrive(); if (stopAct) { stopAct = false; return; } playerPos.set(h.x, h.y || 0, h.z); playerRy = h.ry;
       if (h.camFront) { cam.tYaw = playerRy; cam.tPitch = 0.32; } // e.g. the stands: look at the player from the pitch, not through the roof
     }
-    if (a.id === 'sleep') {
-      setAnim('sleep'); await new Promise(r => setTimeout(r, 700)); await fade(true);
-      const d = sim.doAct(a); await new Promise(r => setTimeout(r, 500)); setAnim('idle'); playerPos.y = 0; await fade(false); pops(d);
-    } else if (a.id === 'myroom' || a.id === 'outfit') {
+    if (a.id === 'myroom' || a.id === 'outfit') {
       sim.doAct(a);
     } else {
       setAnim(a.pose || 'idle');
       // moving actions (football, jogging, basketball) last longer so you can watch yourself play.
       // The result is worked out now, and the bars and clock move smoothly towards it while you do it.
-      const dur = (a.move ? 6.5 : a.live ? clamp(2.5 + a.h * 2.5, 3, 6) : clamp(1.4 + a.h * 1.4, 1.4, 4.5)) * 1000; $('#progT').textContent = a.l + '…'; $('#prog').hidden = false; const pb = $('#progB');
-      const from = hudSnap(), h0 = S.hour; const d = sim.doAct(a); hudAnim = { from, to: hudSnap(), t0: performance.now(), dur };
+      // activities take real seconds; the clock is the real clock, so it does not jump
+      const dur = secsOf(a) * 1000; $('#progT').textContent = a.l + '…'; $('#prog').hidden = false; const pb = $('#progB');
+      const snap = JSON.stringify(S), from = hudSnap(), h0 = S.hour; const d = sim.doAct(a); hudAnim = { from, to: hudSnap(), t0: performance.now(), dur }; stopAct = false;
       const c = { x: playerPos.x, z: playerPos.z }, Rm = a.move || 0, w = Rm ? 5.5 / Rm : 0;
       if (Rm) actSpeed = 6;
       await new Promise(r => { const t0 = performance.now(); const step = () => {
         const el = (performance.now() - t0) / 1000, p = Math.min(1, el * 1000 / dur); pb.style.width = p * 100 + '%'; updateNeeds();
-        if (a.live) { const m = match(a.live, S.day, h0 + (S.hour - h0) * p, S.level * 10 + S.sem); if (m.live) $('#progT').textContent = `${m.a} ${m.score[0]} – ${m.score[1]} ${m.b} · ${m.clock}`; }
+        $('#progS').textContent = Math.max(0, Math.ceil((dur - el * 1000) / 1000)) + 's';
+        if (a.live) { const m = gm(a.live); if (m.live) $('#progT').textContent = `${m.a} ${m.score[0]} – ${m.score[1]} ${m.b} · ${m.clock}`; }
+        if (stopAct) { stopAct = false; Object.assign(S, JSON.parse(snap)); hudAnim = null; $('#prog').hidden = true; actSpeed = 0; setAnim('idle'); playerPos.y = 0; toast('Stopped. Nothing gained.'); return r('stop'); }
         if (Rm) { // run a loop: spiral out from the centre, then go round
           const rad = Rm * Math.min(1, el / 0.8), th = el * w;
           playerPos.x = c.x + rad * Math.sin(th); playerPos.z = c.z + rad * Math.cos(th);
@@ -370,26 +377,25 @@ async function runAction(a) {
         }
         if (p < 1) requestAnimationFrame(step); else r(); }; step(); });
       actSpeed = 0;
+      if ($('#prog').hidden) { setAnim('idle'); return; }
       $('#prog').hidden = true; hudAnim = null; pops(d); if (d && Object.values(d).some(v => v > 0)) sfx(d.money > 0 ? 'coin' : 'pop');
       if (h?.out) { playerPos.set(h.out.x, 0, h.out.z); }
       else if (a.pose === 'sleep' || (playerPos.y > 0.2)) { playerPos.y = 0; playerPos.z += 1.2; }
       setAnim('idle');
     }
-  } finally { busy = false; refresh(); save(); }
+  } finally { busy = false; refresh(); save(); if (queued) { const q = queued; queued = null; setTimeout(() => runAction(q), 350); } }
 }
 
 /* ================= HUD and panels ================= */
 function refresh() {
   if (!sim || !playing) return;
-  const n = [['energy', 'Energy', '#ffc22e'], ['food', 'Food', '#ff8a3d'], ['vibes', 'Vibes', '#ef5d8c'], ['spirit', 'Spirit', '#8fd0f2'], ['hygiene', 'Hygiene', '#2fbfa8']];
-  const key = acct.id + acct.name;
+  const key = acct.id + acct.name + '|v2';
   if ($('#hudL').dataset.k !== key) {
     $('#hudL').dataset.k = key;
-    $('#hudL').innerHTML = `<div class="me">${avChip(acct.look, acct.name)}<div><b>${esc(acct.name)}</b><span id="hudSub"></span></div><button class="lvchip" id="lvChip" type="button" aria-label="Open your profile"><b id="lvN"></b><i><u id="lvB"></u></i></button></div>
-    <div class="needs">${n.map(([k, l, c]) => `<div class="need" data-k="${k}"><span>${l}</span><div class="bar"><i style="background:${c}"></i></div><em></em></div>`).join('')}</div>`;
-    $('#lvChip').onclick = () => pad.open('me');
+    $('#hudL').innerHTML = `<div class="me"><button class="avb" id="meBtn" type="button" aria-label="Open your profile">${avChip(acct.look, acct.name)}</button><div><b>${esc(acct.name)}</b><span class="mood" id="moodL"></span></div></div><div class="needs">${NEEDS6.map(([k, l, ic, c]) => `<div class="need" data-k="${k}" title="${l}"><span aria-hidden="true">${ic}</span><span class="vh">${l}</span><div class="bar"><i style="background:${c}"></i></div><em></em></div>`).join('')}</div>`;
+    $('#meBtn').onclick = () => meSheet();
   }
-  const L = plevel(S.xp); $('#hudSub').textContent = `${S.level}L · ${DEPTS[acct.dept].n}`; $('#lvN').textContent = 'Lv ' + L; $('#lvB').style.width = Math.round(100 * (S.xp - xpFor(L)) / (xpFor(L + 1) - xpFor(L))) + '%';
+  updateTop(); 
   updateNeeds();
   $('#figs').innerHTML = `<div><span>Money</span><b>${naira(S.money)}</b></div><div><span>CGPA</span><b>${sim.cg()}</b></div><div class="${S.disc < 50 ? 'warn' : ''}"><span>${innerWidth < 560 ? 'Disc.' : 'Discipline'}</span><b>${Math.round(S.disc)}</b></div>`;
   const h = sim.hint(); const hb = $('#hint'); hb.hidden = !h; hb.textContent = h;
@@ -397,15 +403,37 @@ function refresh() {
 }
 // The five need bars and the clock. While an action runs they move smoothly from the old values to the new ones.
 let hudAnim = null;
-const hudSnap = () => ({ energy: S.energy, food: S.food, vibes: S.vibes, spirit: S.spirit, hygiene: S.hygiene, hour: S.hour });
+const hudSnap = () => ({ energy: S.energy, food: S.food, vibes: S.vibes, spirit: S.spirit, hygiene: S.hygiene, bladder: S.bladder });
+const NEEDS6 = [['food', 'Food', '🍛', '#ff8a3d'], ['energy', 'Energy', '⚡', '#3b82f6'], ['vibes', 'Vibes', '🎉', '#f2b705'], ['spirit', 'Spirit', '🙏', '#8fb8f0'], ['hygiene', 'Hygiene', '🫧', '#2fbfa8'], ['comfort', 'Toilet', '🚽', '#8b5cf6']];
+let onlineN = 0, gemFound = 0;
+const clock12 = h => { const H = Math.floor(h) % 24, M = Math.floor((h % 1) * 60); return `${H % 12 || 12}:${String(M).padStart(2, '0')} ${H < 12 ? 'AM' : 'PM'}`; };
+function updateTop() {
+  if (!sim || !playing) return;
+  const md = sim.mood(), dt = new Date(hooks.now() + 3600e3), L = plevel(S.xp), pct = (S.xp - xpFor(L)) / (xpFor(L + 1) - xpFor(L));
+  $('#time').innerHTML = `<div class="row1"><span>${S.hour >= 6 && S.hour < 18.5 ? '☀️' : '🌙'} ${DAYS[sim.dow()]} ${dt.getUTCDate()} · ${clock12(S.hour)}</span><i></i><span class="md">${md.icon} ${md.label}</span>${offline ? '' : `<i></i><span class="on">● ${onlineN || 1} online</span>`}<i></i><span class="mn">${naira(S.money)}</span></div><div class="sub">${SEMS[S.sem]} semester · Week ${sim.week()} · ${sim.phase()} · ${placeName()}${S.disc < 50 ? ` · ⚠️ Discipline ${Math.round(S.disc)}` : ''}</div>`;
+  const ml = $('#moodL'); if (ml) ml.textContent = `${md.icon} ${md.label}`;
+  $('#lvN').textContent = L; $('#lvArc').style.strokeDashoffset = 100.5 * (1 - pct); $('#stk').textContent = '🔥' + (S.streak?.n || 0);
+  const got = S.gems?.got?.length || 0; $('#gemT').textContent = got >= 12 ? 'All 12 found today!' : `${got}/12 found · next ${naira(got === 11 ? 3000 : (got + 1) % 4 === 0 ? 1000 : 200)}${gemFound ? ` · ${gemFound} found on campus` : ''}`;
+  updateCta();
+}
+// the big green button: one tap to go where you should be next
+function updateCta() {
+  const b = $('#cta'); if (!b) return; const t = sim.target(); let d = null, l = '';
+  if (t?.lecture) { d = campus.doors.find(x => x.fac === sim.fac); l = '🎓 Go to class'; }
+  else if (t?.hall) { d = campus.doors.find(x => x.hall === acct.hall); l = '🏠 Go home'; }
+  else if (t?.id) { d = campus.doors.find(x => x.id === t.id); l = { auditorium: '⛪ Go to chapel', dome: '🍚 Go and eat', clinic: '🏥 Health Centre', ict: '💻 Go to ICT' }[t.id] || '➡️ Go'; }
+  const here = d && (curBld?.id === d.id || (t?.hall && (sceneId.startsWith('lobby:' + acct.hall) || sceneId.startsWith('room:' + acct.hall))));
+  const show = !!d && !here && !busy && playing && $('#sheet').hidden;
+  b.hidden = !show; if (show) { b.textContent = l; b._d = d; }
+}
+let stopAct = false;
 function updateNeeds() {
   if (!sim || !playing) return;
   let v = S;
   if (hudAnim) { const p = Math.min(1, (performance.now() - hudAnim.t0) / hudAnim.dur), e = p < 0.5 ? 2 * p * p : 1 - (-2 * p + 2) ** 2 / 2; v = {}; for (const k in hudAnim.to) v[k] = hudAnim.from[k] + (hudAnim.to[k] - hudAnim.from[k]) * e; }
   $('#hudL').classList.toggle('anim', !!hudAnim);
+  v = { ...v, comfort: 100 - (v.bladder ?? S.bladder) };
   for (const el of document.querySelectorAll('#hudL .need')) { const k = el.dataset.k, x = Math.round(v[k]); el.classList.toggle('low', x < 25); el.querySelector('i').style.width = Math.max(0, Math.min(100, v[k])) + '%'; el.querySelector('em').textContent = x; }
-  const h = hudAnim ? v.hour : S.hour; const day = h >= 24 ? (sim.dow() + 1) % 7 : sim.dow();
-  $('#time').innerHTML = `<b>${SEMS[S.sem]} semester · Week ${sim.week()} · ${DAYS[hudAnim ? day : sim.dow()]} ${clock(h)}</b><span>${sim.phase()} · ${placeName()}</span>`;
 }
 function placeName() {
   if (sceneId === 'campus') return zoneNow ? zoneNow.n : 'On campus';
@@ -422,8 +450,10 @@ const AICON = [[/dance|rehearse|talent/i, '💃'], [/order food|eat at/i, '🍽�
   [/nurse/i, '🩺'], [/barb|braid|hair|cut/i, '💈'], [/data and airtime/i, '📶'], [/snack|sell|beg/i, '🛒'], [/outfit/i, '👔'], [/cook|noodle|indomie/i, '🍜'],
   [/phone/i, '📱'], [/amala|rice|jollof|provisions/i, '🍛'], [/gist|hang out|friends/i, '💬'], [/tv/i, '📺'], [/your room/i, '🚪']];
 const iconOf = a => a.i || (AICON.find(([r]) => r.test(a.l)) || [0, '✨'])[1];
-const metaOf = a => `${a.h ? `<span>${a.h < 1 ? Math.round(a.h * 60) + 'm' : a.h + 'h'}</span>` : ''}${a.cost ? `<span class="c">−${naira(a.cost)}</span>` : ''}${a.earn ? `<span class="gg">+${typeof a.earn === 'number' ? naira(a.earn) : '₦' + a.earn}</span>` : ''}`;
-const actRow = (a, i, why) => `<button class="act${a.hot && !why ? ' hot' : ''}${why ? ' off' : ''}" type="button" data-a="${i}"${why ? ' aria-disabled="true"' : ''}><span class="ai">${iconOf(a)}</span><span class="at"><b>${esc(a.l)}</b><small>${esc(why || a.tag || '')}</small></span><span class="tm">${metaOf(a)}</span></button>`;
+const metaOf = a => `${a.h || a.secs ? `<span>⏱ ${secsOf(a)}s</span>` : ''}${a.cost ? `<span class="c">−${naira(a.cost)}</span>` : ''}${a.earn ? `<span class="gg">+${typeof a.earn === 'number' ? naira(a.earn) : '₦' + a.earn}</span>` : ''}`;
+const FXL = { food: 'Food', energy: 'Energy', vibes: 'Vibes', spirit: 'Spirit', hygiene: 'Hygiene', clothes: 'Clean clothes', know: 'Knowledge', rep: 'Rep', disc: 'Discipline', money: '₦', dance: 'Dancing', charm: 'Charisma', sport: 'Sports', lead: 'Leadership', code: 'Tech', hustle: 'Hustle' };
+const fxOf = a => { const e = a.e || {}; const xs = Object.entries(e).filter(([k, v]) => FXL[k] && Math.abs(v) >= 1 && k !== 'money').sort((x, y) => y[1] - x[1]).slice(0, 4).map(([k, v]) => `<i class="${v < 0 ? 'm' : ''}">${v > 0 ? '+' : '−'}${FXL[k]}</i>`); if (!a.cost && !a.order) xs.unshift('<i class="f">Free</i>'); return xs.length ? `<span class="fx">${xs.join('')}</span>` : ''; };
+const actRow = (a, i, why) => `<button class="act${a.hot && !why ? ' hot' : ''}${why ? ' off' : ''}" type="button" data-a="${i}"${why ? ' aria-disabled="true"' : ''}><span class="ai">${iconOf(a)}</span><span class="at"><b>${esc(a.l)}</b><small>${esc(why || a.tag || '')}</small>${why ? '' : fxOf(a)}</span><span class="tm">${metaOf(a)}</span></button>`;
 let moreOpen = false, placeKey = '', placeDown = false, placeLate = false;
 function renderPlace() {
   const el = $('#place');
@@ -544,7 +574,12 @@ $('#omenu').addEventListener('click', e => {
 });
 
 /* ================= sim hooks ================= */
+let clockOff = 0; // only changed by the debug hooks used in tests
 const hooks = {
+  now: () => Date.now() + clockOff,
+  ownRoom: () => sceneId === `room:${acct.hall}:${acct.room}`,
+  visit: () => { const v = visitOk(); return v && sceneId === 'lobby:' + v.hall ? v : null; },
+  goVisit: () => { const v = visitOk(); if (v) goScene(`room:${v.hall}:${v.room}`); },
   toast, modal,
   changed() { refresh(); save(); },
   bldFac: () => curBld?.fac || null,
@@ -556,7 +591,7 @@ const hooks = {
   transcript,
   results: (rows, gpa, next) => showResults(rows, gpa, next),
   graduate: () => showGraduation(),
-  match: (k, hour) => match(k, S.day, hour ?? S.hour, S.level * 10 + S.sem),
+  match: (k, hour) => match(k, S.day, hour ?? S.hour, sim.epochDay()),
   later: f => setTimeout(f, 80),
   online: () => !offline && net.isOpen?.() !== false,
   sfx: k => sfx(k),
@@ -586,13 +621,13 @@ function authScreen(tab = 'login') {
   <p class="lead">${on ? 'The 3D campus life game for DU students. Live with your real roommates, meet coursemates and make it to convocation.' : 'Offline preview. Explore the 3D campus and play solo. Accounts, roommates, chat and dating work when the game runs on its server.'}</p>
   ${on ? `<div class="tabs"><button type="button" data-tab="login" aria-pressed="${tab === 'login'}">Log in</button><button type="button" data-tab="signup" aria-pressed="${tab === 'signup'}">Create account</button></div>` : ''}
   <form id="af">${on && tab === 'login' ? `<div class="grid2"><div class="f"><label for="aU">Username</label><input id="aU" autocomplete="username" required></div><div class="f"><label for="aP">Password</label><input id="aP" type="password" autocomplete="current-password" required></div></div>
-  <div class="row"><button class="btn" type="submit">Log in</button></div>` : signupFields(on)}
+  <div class="row"><button class="btn" type="submit">Log in</button><button class="linkb" type="button" id="aForgot">Forgot password?</button></div>` : signupFields(on)}
   <p class="err" id="aErr"></p></form>
   <p class="fine">Fan-made game. Not an official Dominion University product. Be kind: reports and blocks are reviewed.</p>
   ${on ? `<p class="fine">🔒 Only log in at <b>du-life.vercel.app</b>. DU Life never asks for your password anywhere else, and game money can never be bought or sold for real money.</p>` : ''}
   ${window.DU_ENV?.inApp ? '<p class="fine" style="color:#b3261e">You opened DU Life inside another app. If it is slow or stuck, tap ⋯ and choose “Open in browser”.</p>' : ''}</div>`);
   $('#screen').querySelectorAll('[data-tab]').forEach(b => b.onclick = () => authScreen(b.dataset.tab));
-  const f = $('#af');
+  const f = $('#af'); if ($('#aForgot')) $('#aForgot').onclick = () => forgotPw({ u: $('#aU').value.trim() });
   if (on && tab === 'login') f.onsubmit = async e => { e.preventDefault(); const b = f.querySelector('[type=submit]'); if (b.disabled) return; b.disabled = true; $('#aErr').textContent = ''; try { const r = await net.api('login', { username: $('#aU').value.trim(), password: $('#aP').value }); net.setToken(r.token); try { localStorage.setItem('dulife_known', '1'); } catch { } acct = r.user; afterLogin(r.state); } catch (er) { $('#aErr').textContent = er.message; b.disabled = false; } };
   else wireSignup(on);
 }
@@ -625,7 +660,7 @@ function wireSignup(on) {
     const look = { g: a.gender, skin: 2, hair: 0, hc: '#1b130e', top: TOPS[0], outfit: 'corporate', gl: 0, ank: 0 };
     if (on) {
       const btn = $('#af [type=submit]'); if (btn.disabled) return; btn.disabled = true;
-      try { const r = await net.api('register', { ...a, username: $('#sU').value.trim(), password: $('#sP').value, code: $('#sC').value.trim(), look }); net.setToken(r.token); try { localStorage.setItem('dulife_known', '1'); } catch { } acct = r.user; acct.look = look; creatorScreen(); }
+      try { const r = await net.api('register', { ...a, username: $('#sU').value.trim(), password: $('#sP').value, code: $('#sC').value.trim(), look }); net.setToken(r.token); try { localStorage.setItem('dulife_known', '1'); } catch { } acct = r.user; acct.look = look; creatorScreen(); if (r.recovery) showRecovery(r.recovery, true); }
       catch (er) { err.textContent = er.message; btn.disabled = false; if (/full/.test(er.message)) fillRooms(); }
     } else { acct = { id: 1, ...a, look, adult: age >= 18 }; creatorScreen(); }
   };
@@ -683,10 +718,127 @@ function transcript() {
 function copy(t) { const ok = () => toast('Copied. Paste it anywhere.', 'good'); try { navigator.clipboard.writeText(t).then(ok, () => modal({ t: 'Copy this', h: `<textarea readonly>${esc(t)}</textarea>` })); } catch { modal({ t: 'Copy this', h: `<textarea readonly>${esc(t)}</textarea>` }); } }
 const HOW = '<ul style="margin:0 0 14px;padding-left:20px;display:grid;gap:5px"><li>Move with WASD or the arrow keys (hold Shift to run), or tap the ground. On a tablet, use the joystick.</li><li>Drag to turn the camera, scroll or pinch to zoom. Walk up to a door and press E or tap Enter. Open the Map and tap Go to walk anywhere (long trips you jog).</li><li>Inside, pick an action from the panel, or tap the white bubbles over things (your bed, the toilet, the stands) to see what you can do with them.</li><li>Keep clean: take your bath, use the toilet and wash your clothes in your room’s bathroom. If you smell, people keep their distance.</li><li>Keep Energy, Food, Vibes and Spirit up. Wear corporate to lectures and exams.</li><li>Attendance under 75% bars you from exams. The test is Friday of week 2; exams are week 4 at 9am.</li><li>Classes run on a timetable (see your Portal). Be seated before the lecturer starts: late students are marked down.</li><li>Chapel is compulsory on Friday, 12pm to 1:30pm. Sunday 8am service is optional.</li><li>Curfew is 10pm. Campus security patrols after that, and the porter writes late-comers in the late book. Phones are banned, but your DU Pad is allowed.</li><li>Eat cheap at the Dome, well at Onisasun, or like a big boy at Rehoboth. Stock up on soap, detergent and provisions at New Breed Supermarket.</li><li>Your Profile (tap your level badge) has daily and weekly challenges, your skills and the top students. Come back every day for your streak reward.</li><li>Open your Pad (P, or the yellow Pad button) for Messages, People, your DU Wallet, Buzz, Hustle, your Portal results and Settings.</li><li>Your allowance lands every Monday. Your DU Wallet gets a weekly credit you can send to friends or cash out. Open Hustle on your Pad for every way to make more money.</li><li>You can only enter your own hall. Men and women live in separate halls.</li><li>Tap other students to see their profile, add friends, message them, or (18+) ask them out. Standing close? Play football or basketball together, dance, gist or study together.</li><li>Skills (Hustle, Charisma, Dancing, Sports, Leadership, Tech) grow from 0 to 10 as you do related things. Check them in your Portal.</li><li>With the right skills you can run for SRC or your department’s excos in the Elections app. Every player gets one vote.</li><li>Inter-department matches are live all day: football on the hour, basketball at half past. Watch from the stands or the court bench.</li><li>Break rules too often and the Student Disciplinary Committee (SDC) will summon you to the Senate Building.</li></ul>';
 function menu() {
+  openSheet(`<div class="shh"><div><b>Menu</b><small>DU Life</small></div><button class="x" data-shx type="button" aria-label="Close">✕</button></div>
+  <div class="menu2"><button type="button" data-m="pad">📱 <span>Open my Pad<small>Messages, wallet, Buzz, elections</small></span></button><button type="button" data-m="me">🙂 <span>Me<small>Needs, goals, skills, people</small></span></button><button type="button" data-m="streak">🔥 <span>Streak and rewards<small>Daily chest and free spin</small></span></button><button type="button" data-m="map">🗺️ <span>Campus map<small>Walk anywhere</small></span></button>
+  <p class="warnnote" style="margin-top:8px">VIEW</p><div class="views">${['above', 'inside', 'eyes'].map(v => `<button type="button" data-v="${v}" aria-pressed="${camView === v}">${{ above: '🏠 Above', inside: '👤 Inside', eyes: '👁 Eyes' }[v]}</button>`).join('')}</div>
+  <button type="button" data-m="photo">📷 <span>Take a photo</span></button><button type="button" data-m="turn">🔄 <span>Turn the view</span></button><button type="button" data-m="keys">⌨️ <span>Keyboard shortcuts</span></button><button type="button" data-m="how">📖 <span>How to play</span></button><button type="button" data-m="set">⚙️ <span>Settings</span></button><button type="button" data-m="out" style="color:#b3261e">🚪 <span>${offline ? 'Start a new life' : 'Log out'}</span></button></div>`, b => {
+    b.querySelectorAll('[data-v]').forEach(x => x.onclick = () => { setView(x.dataset.v); menu(); });
+    b.querySelectorAll('[data-m]').forEach(x => x.onclick = () => { const m = x.dataset.m; closeSheet(); ({ pad: () => pad.open(), me: () => meSheet(), streak: () => streakSheet(), map: () => bigMap(), photo: () => takePhoto(), turn: () => { cam.tYaw += Math.PI / 2; }, keys: () => modal({ k: 'Help', t: 'Keyboard shortcuts', h: '<p>WASD or arrows: walk (Shift to run) · E: enter or leave · M: map · P: Pad · U: Me · V: camera view · Enter: chat · Esc: close</p>' }), how: () => modal({ k: 'Guide', t: 'How to play', h: HOW }), set: () => meSheet('settings'), out: () => logout() })[m](); });
+  });
+}
+function menuOld() {
   modal({ k: 'Menu', t: 'Paused', ch: [{ l: 'Resume' }, { l: 'Open my Pad', f: () => pad.open() }, { l: 'How to play', f: () => modal({ k: 'Guide', t: 'How to play', h: HOW }) }, { l: 'Settings', f: () => pad.open('set') }, { l: offline ? 'Start a new life' : 'Log out', cls: 'red', f: logout }] });
 }
 let dip = null; addEventListener('beforeinstallprompt', e => { e.preventDefault(); dip = e; });
 function install() { if (dip) { dip.prompt(); dip.userChoice.finally(() => dip = null); return; } modal({ k: 'Install', t: 'Install DU Life', h: '<p>Laptop (Chrome or Edge): click the install icon at the right of the address bar.</p><p>iPad: tap Share, then Add to Home Screen. Android: browser menu, Install app.</p>' }); }
+
+/* ================= sheets (VATAR style) ================= */
+function openSheet(html, after) { $('#shB').innerHTML = html; $('#sheet').hidden = false; $('#cta').hidden = true; if (after) after($('#shB')); }
+function closeSheet() { $('#sheet').hidden = true; updateCta(); }
+$('#sheet').addEventListener('click', e => { if (e.target.id === 'sheet' || e.target.closest('[data-shx]')) closeSheet(); });
+const ME_TABS = [['profile', '✏️ Profile'], ['needs', 'Needs'], ['goals', 'Goals'], ['skills', 'Skills'], ['people', 'People'], ['studies', 'Studies'], ['settings', '⚙️ Settings']];
+function meSheet(tab = 'needs') {
+  const md = sim.mood(), top = sim.feelings()[0];
+  const head = `<div class="shh">${avChip(acct.look, acct.name)}<div><b>${esc(acct.name)}</b><small>${md.label}${top ? ' · ' + esc(top.t) : ''}</small></div><button class="x" data-shx type="button" aria-label="Close">✕</button></div>
+  <div class="tabs2">${ME_TABS.map(([k, l]) => `<button type="button" data-tab="${k}" aria-pressed="${k === tab}">${l}</button>`).join('')}</div>`;
+  openSheet(head + `<div id="meB">${meTab(tab)}</div>`, b => { b.querySelectorAll('[data-tab]').forEach(x => x.onclick = () => meSheet(x.dataset.tab)); wireMe(b, tab); });
+}
+function meTab(tab) {
+  const L = plevel(S.xp), pct = Math.round(100 * (S.xp - xpFor(L)) / (xpFor(L + 1) - xpFor(L)));
+  if (tab === 'profile') return `<div class="card" style="display:flex;gap:14px;align-items:center"><div class="ring" style="--p:${pct}%"><small>LEVEL</small><b>${L}</b></div><div><h4>${esc(acct.title || sim.persona())}</h4><p>${S.xp} XP · ${xpFor(L + 1) - S.xp} XP to level ${L + 1}</p><p>${S.level}L · ${esc(DEPTS[acct.dept].n)} · ${esc(HALLS.find(h => h.id === acct.hall)?.n || '')}, Room ${esc(acct.room)}</p><p>🔥 ${S.streak?.n || 0}-day streak · 🏅 ${S.ach.length}/${Object.keys(ACH).length} achievements</p></div></div>
+    <div class="tiles"><div class="tile"><span>💰</span>${naira(S.money)}<small>Cash</small></div><div class="tile"><span>🎓</span>${sim.cg()}<small>CGPA</small></div><div class="tile"><span>📋</span>${Math.round(sim.attRate() * 100)}%<small>Attendance</small></div><div class="tile"><span>⚖️</span>${Math.round(S.disc)}<small>Discipline</small></div></div>
+    <button class="bigbtn" type="button" data-go="streak" style="background:linear-gradient(180deg,#ffb36b,#e0752b);box-shadow:0 4px 0 #a8501b">🔥 Streak, daily chest and free spin</button>`;
+  if (tab === 'needs') { const v = { ...S, comfort: 100 - S.bladder }; const fs = sim.feelings();
+    return NEEDS6.map(([k, l, ic, c]) => `<div class="nrow"><span class="ic">${ic}</span><div><b>${l}</b><div class="bar"><i style="width:${Math.max(0, Math.min(100, v[k]))}%;background:${c}"></i></div></div><em>${Math.round(v[k])}</em></div>`).join('')
+      + `<p class="warnnote" style="margin-top:14px">FEELINGS</p>${fs.length ? fs.map(f => `<div class="feel"><span>${f.v > 0 ? '😊' : '😣'}</span><div><b>${esc(f.t)}</b><small>${esc(f.d)}</small></div><em class="${f.v > 0 ? 'p' : 'm'}">${f.v > 0 ? '+' : ''}${f.v}</em></div>`).join('') : '<p class="warnnote">No strong feelings right now. Eat well, hang out, win a game.</p>'}${sim.mood().score >= 82 ? '<p class="warnnote">😄 Very Happy: you earn 20% more XP.</p>' : ''}`; }
+  if (tab === 'goals') { sim.ensureChal(); const def = id => [...DCH, ...WCH].find(c => c.id === id);
+    const ch = c => { const d = def(c.id); if (!d) return ''; const pr = Math.min(100, Math.round(100 * c.p / d.n)); return `<div class="feel"><span>${c.cl ? '✅' : c.ok ? '🎁' : '🎯'}</span><div style="flex:1"><b>${esc(d.t)}</b><small>+${d.xp} XP${d.m ? ' · +' + naira(d.m) : ''}</small><div class="bar" style="height:6px;border-radius:6px;background:#e1e5de;margin-top:5px;overflow:hidden"><i style="display:block;height:100%;width:${pr}%;background:#2fbf71"></i></div></div>${c.ok && !c.cl ? `<button class="btn sm" type="button" data-cl="${c.id}">Claim</button>` : `<em class="p">${c.cl ? 'Done' : Math.floor(c.p) + '/' + d.n}</em>`}</div>`; };
+    return `<div class="card" style="background:linear-gradient(120deg,#fff4cc,#ffe2b8)"><h4>🎯 Today's challenges</h4><p>New ones every day. Finish them for XP and cash.</p></div>${S.chal.l.map(ch).join('')}<p class="warnnote" style="margin-top:12px">THIS WEEK</p>${S.wchal.l.map(ch).join('')}`; }
+  if (tab === 'skills') return SKILLS.map(x => { const v = S[x.k] || 0, Lv = lvl(v); return `<div class="srow"><div class="t"><b>${esc(x.n)}</b><span>Level ${Lv}</span></div><div class="seg">${Array.from({ length: 10 }, (_, i) => `<i class="${i < Lv ? 'on' : ''}"></i>`).join('')}</div><small>${esc(x.how)}</small></div>`; }).join('');
+  if (tab === 'people') { const fr = social?.friends || [];
+    return `${!offline ? `<p class="warnnote">FRIENDS</p>${fr.length ? fr.map(f => `<button class="prow" type="button" data-pid="${f.id}">${avChip(f.look, f.name, f.online)}<span><b>${esc(f.name)}</b><small>${f.online ? 'Online now' : 'Offline'}</small></span><span class="st">›</span></button>`).join('') : '<p class="warnnote">No friends yet. Tap another student and add them.</p>'}<button class="btn sm alt" type="button" data-go="offers">Trade offers</button>` : ''}
+      <p class="warnnote" style="margin-top:12px">ON CAMPUS</p>${PALS.map(p => { const f = Math.round(S.pals[p.id]); return `<div class="prow">${avChip(null, p.n)}<span><b>${esc(p.n)} <small style="display:inline;color:#2fbfd8;font-weight:800">${f >= 60 ? 'Close friend' : f >= 35 ? 'Friend' : 'Acquaintance'}</small></b><small>${esc(p.r)}</small><div class="bar"><i style="width:${f}%"></i></div></span></div>`; }).join('')}`; }
+  if (tab === 'studies') { const tc = sim.todayClasses();
+    return `<div class="tiles"><div class="tile"><span>🎓</span>${sim.cg()}<small>CGPA</small></div><div class="tile"><span>📋</span>${Math.round(sim.attRate() * 100)}%<small>Attendance (need 75%)</small></div></div>
+      <p class="warnnote">TODAY'S CLASSES</p>${tc.length ? tc.map(x => `<div class="feel"><span>📚</span><div><b>${esc(x.c.c)} · ${clock12(x.s)}</b><small>${esc(x.c.t)}</small></div><em class="${S.lecDone.includes(x.j) ? 'p' : 'm'}">${S.lecDone.includes(x.j) ? 'Attended' : S.hour > x.s + 0.5 ? 'Missed' : S.hour >= x.s ? 'Now!' : 'Later'}</em></div>`).join('') : '<p class="warnnote">No classes today.</p>'}
+      <button class="bigbtn" type="button" data-go="portal" style="background:linear-gradient(180deg,#a57bff,#5b34c9);box-shadow:0 4px 0 #3f2296">Open the Student Portal</button>`; }
+  if (tab === 'settings') return `<div class="menu2">
+    <button type="button" data-s="hd">✨ <span>HD graphics: ${quality === 'high' ? 'On' : 'Off'}<small>Sharper, lighting and shadows. Turn off if it lags.</small></span></button>
+    <button type="button" data-s="sfx">🔊 <span>Sound effects: ${sfxOn ? 'On' : 'Off'}</span></button></div>
+    <p class="warnnote">VIEW</p><div class="views">${['above', 'inside', 'eyes'].map(v => `<button type="button" data-v="${v}" aria-pressed="${camView === v}">${{ above: '🏠 Above', inside: '👤 Inside', eyes: '👁 Eyes' }[v]}</button>`).join('')}</div>
+    <div class="menu2">${offline ? '' : '<button type="button" data-s="rc">🔑 <span>New recovery code<small>For when you forget your password</small></span></button>'}<button type="button" data-s="how">📖 <span>How to play</span></button><button type="button" data-s="inst">📲 <span>Install DU Life</span></button><button type="button" data-s="out" style="color:#b3261e">🚪 <span>${offline ? 'Start a new life' : 'Log out'}</span></button></div>`;
+  return '';
+}
+function wireMe(b, tab) {
+  b.querySelectorAll('[data-cl]').forEach(x => x.onclick = () => { const e = sim.claim(x.dataset.cl); if (e) toast(e, 'bad'); else { sfx('coin'); toast('Reward claimed!', 'good'); save(true); } meSheet('goals'); });
+  b.querySelectorAll('[data-pid]').forEach(x => x.onclick = () => { closeSheet(); profile(+x.dataset.pid); });
+  b.querySelectorAll('[data-go]').forEach(x => x.onclick = () => { const g = x.dataset.go; closeSheet(); if (g === 'streak') streakSheet(); else if (g === 'portal') pad.open('portal'); else if (g === 'offers') showOffersList(); });
+  b.querySelectorAll('[data-v]').forEach(x => x.onclick = () => { setView(x.dataset.v); meSheet(tab); });
+  b.querySelectorAll('[data-s]').forEach(x => x.onclick = () => { const k = x.dataset.s;
+    if (k === 'hd') { quality = quality === 'high' ? 'fast' : 'high'; try { localStorage.setItem(QKEY, quality); } catch { } applyQuality(); meSheet('settings'); }
+    else if (k === 'sfx') { sfxOn = !sfxOn; try { localStorage.setItem('dulife_sfx', sfxOn ? '1' : '0'); } catch { } meSheet('settings'); }
+    else { closeSheet(); ({ rc: newRecovery, how: () => modal({ k: 'Guide', t: 'How to play', h: HOW }), inst: install, out: logout })[k](); } });
+}
+async function showOffersList() {
+  let r; try { r = await net.api('trades'); } catch (e) { toast(e.message, 'bad'); return; }
+  const open = r.trades.filter(t => t.status === 'open');
+  openSheet(`<div class="shh"><div><b>Trade offers</b><small>Items wait with the offer until it is answered (24 hours)</small></div><button class="x" data-shx type="button" aria-label="Close">✕</button></div>${open.length ? open.map(t => `<div class="feel"><span>${t.mine ? '📤' : '📥'}</span><div><b>${t.n} × ${esc(t.itemName)}</b><small>${t.mine ? 'To ' : 'From '}${esc(t.other.name)} · ${t.price ? '₦' + t.price.toLocaleString() : 'Gift'}</small></div>${t.mine ? `<button class="btn sm alt" type="button" data-tc="${t.id}">Cancel</button>` : `<button class="btn sm" type="button" data-ta="${t.id}">Accept</button>`}</div>`).join('') : '<p class="warnnote">No open offers. Tap a friend and choose Trade.</p>'}`, b => {
+    b.querySelectorAll('[data-tc]').forEach(x => x.onclick = () => net.api(`trade/${x.dataset.tc}/cancel`, {}).then(y => { toast(y.msg); claimItems(); showOffersList(); }, e => toast(e.message, 'bad')));
+    b.querySelectorAll('[data-ta]').forEach(x => x.onclick = () => net.api(`trade/${x.dataset.ta}/accept`, {}).then(y => { toast(y.msg, 'good'); claimItems(); showOffersList(); }, e => toast(e.message, 'bad')));
+  });
+}
+const isoDay = () => { const d = new Date(hooks.now() + 3600e3); return d.toISOString().slice(0, 10); };
+function streakSheet() {
+  const L = plevel(S.xp), pct = Math.round(100 * (S.xp - xpFor(L)) / (xpFor(L + 1) - xpFor(L))), n = S.streak?.n || 0, chestOk = S.chestDay !== isoDay(), spinOk = sim.spinReady();
+  const left = ms => { const h = Math.max(0, ms) / 3600e3; return h >= 1 ? Math.ceil(h) + 'h' : Math.ceil(h * 60) + 'm'; };
+  const nextDay = (() => { const d = new Date(hooks.now() + 3600e3); d.setUTCHours(24, 0, 0, 0); return d.getTime() - 3600e3 - hooks.now(); })();
+  openSheet(`<div class="shh"><div><b>Streak and level</b><small>Come back every day</small></div><button class="x" data-shx type="button" aria-label="Close">✕</button></div>
+    <div class="card" style="display:flex;gap:14px;align-items:center"><div class="ring" style="--p:${pct}%"><small>LEVEL</small><b>${L}</b></div><div style="flex:1"><h4>${S.xp - xpFor(L)} / ${xpFor(L + 1) - xpFor(L)} XP</h4><div class="bar" style="height:9px;border-radius:9px;background:#e1e5de;overflow:hidden"><i style="display:block;height:100%;width:${pct}%;background:linear-gradient(90deg,#c9a6ff,#7b4fd6)"></i></div><p>Every new level pays ${naira((L + 1) * 500)}. Level 3 unlocks the free spin.</p></div></div>
+    <div class="card"><h4>🔥 ${n}-day streak</h4><p>Checked in today ✓ · Tomorrow: +${naira(500 * Math.min(7, n + 1))}</p><div class="days7">${Array.from({ length: 7 }, (_, i) => `<i class="${i < ((n - 1) % 7) + 1 ? 'on' : ''}"></i>`).join('')}</div><div class="miles">${[7, 30, 100, 365].map(m => `<div class="${n >= m ? 'on' : ''}">🏅<br>${m} days</div>`).join('')}</div></div>
+    <div class="tiles"><button class="tile${chestOk ? '' : ' off'}" type="button" id="stChest"><span>🎁</span>Daily chest<small>${chestOk ? 'Open now!' : 'In ' + left(nextDay)}</small></button><button class="tile${spinOk ? '' : ' off'}" type="button" id="stSpin"><span>${L >= 3 ? '🎡' : '🔒'}</span>Free spin<small>${L < 3 ? 'Opens at level 3' : spinOk ? 'Spin now!' : 'In ' + left((S.spinAt || 0) - hooks.now())}</small></button>
+    <button class="tile" type="button" id="stGoals"><span>🎯</span>Challenges<small>Daily and weekly</small></button><button class="tile" type="button" id="stTop"><span>🏆</span>Top students<small>Campus leaderboard</small></button></div>`, b => {
+    b.querySelector('#stChest').onclick = () => { const r = sim.chest(isoDay()); if (!r) { toast('Come back tomorrow for another chest.'); return; } sfx('coin'); save(true); refresh(); modal({ k: 'Daily chest', t: r.money ? `+${naira(r.money)}` : r.xp ? `+${r.xp} XP` : `2 × ${r.name}`, x: r.item ? 'Added to your locker.' : 'Nice one. See you tomorrow.' }); streakSheet(); };
+    b.querySelector('#stSpin').onclick = () => { if (!sim.spinReady()) { toast(plevel(S.xp) < 3 ? 'Reach level 3 to unlock the free spin.' : 'The wheel needs to rest. Come back later.'); return; } spinSheet(); };
+    b.querySelector('#stGoals').onclick = () => meSheet('goals'); b.querySelector('#stTop').onclick = () => { closeSheet(); pad.open('me'); };
+  });
+}
+function spinSheet() {
+  openSheet(`<div class="shh"><div><b>Free spin</b><small>Every 4 hours from level 3</small></div><button class="x" data-shx type="button" aria-label="Close">✕</button></div><div class="wptr">▼</div><div class="wheel" id="wh">${sim.SPIN.map((p, i) => `<span style="transform:rotate(${i * 45 + 22.5 - 90}deg) translate(48px,-6px)">${esc(p.t)}</span>`).join('')}</div><button class="bigbtn" type="button" id="whGo">Spin!</button>`, b => {
+    b.querySelector('#whGo').onclick = () => { const r = sim.spin(); if (!r) return; b.querySelector('#whGo').disabled = true; save(true); const w = b.querySelector('#wh'); w.style.transform = `rotate(${360 * 6 + 360 - (r.i * 45 + 22.5)}deg)`; setTimeout(() => { sfx('level'); toast(`You won ${r.t}!`, 'good'); refresh(); }, 3300); };
+  });
+}
+// ---- camera views and photos
+let camView = 'inside'; try { camView = localStorage.getItem('dulife_view') || 'inside'; } catch { }
+function setView(v) { camView = v; try { localStorage.setItem('dulife_view', v); } catch { } applyView(); }
+function cycleView() { setView({ inside: 'above', above: 'eyes', eyes: 'inside' }[camView]); toast({ above: 'View: from above', inside: 'View: behind you', eyes: 'View: through your eyes' }[camView]); }
+function applyView() { const lab = $('#viewL'); if (lab) lab.textContent = { above: 'Above', inside: 'Inside', eyes: 'Eyes' }[camView];
+  if (camView === 'above') { cam.tPitch = 1.18; cam.tDist = inter ? 21 : 32; } else if (camView === 'eyes') { cam.tPitch = 0.14; cam.tDist = 3.4; } else { cam.tPitch = inter ? 0.82 : 0.5; cam.tDist = inter ? (sceneId.startsWith('room:') ? 12 : 11.5) : 13; } }
+function takePhoto() { try { renderer.render(scene, camera); canvas.toBlob(b => { if (!b) return; const a = document.createElement('a'); a.href = URL.createObjectURL(b); a.download = `DU-Life-${new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-')}.png`; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 4000); }, 'image/png'); sfx('pop'); toast('Photo saved to your downloads.', 'good'); } catch { toast('Could not take a photo here.', 'bad'); } }
+// ---- daily gem hunt: 12 gems hidden on campus, the same for everyone today
+let gems = [], gemKey = '';
+function setupGems() {
+  const key = String(sim.epochDay()); if (key === gemKey) return; gemKey = key; for (const g of gems) outdoor.remove(g.m); gems = [];
+  if (!S.gems || S.gems.d !== key) S.gems = { d: key, got: [] };
+  let sd = (Math.imul(+key, 2654435761) >>> 0) || 1; const r = () => { sd ^= sd << 13; sd >>>= 0; sd ^= sd >> 17; sd ^= sd << 5; sd >>>= 0; return sd / 4294967296; };
+  const geo = new THREE.OctahedronGeometry(0.42), mt = new THREE.MeshStandardMaterial({ color: '#8fd3ff', emissive: '#4fa3ff', emissiveIntensity: 0.7, metalness: 0.4, roughness: 0.15 });
+  let tries = 0; while (gems.length < 12 && tries++ < 4000) { const x = -105 + r() * 210, z = -88 + r() * 200; if (campus.colliders.some(c => x > c.minX - 2.5 && x < c.maxX + 2.5 && z > c.minZ - 2.5 && z < c.maxZ + 2.5)) continue; const m = new THREE.Mesh(geo, mt); m.position.set(x, 1, z); m.castShadow = true; m.visible = !S.gems.got.includes(gems.length); outdoor.add(m); gems.push({ m, i: gems.length }); }
+}
+function updateGems(dt, now) {
+  if (sceneId !== 'campus' || !gems.length) return;
+  for (const g of gems) { if (!g.m.visible) continue; g.m.rotation.y += dt * 2; g.m.position.y = 1 + Math.sin(now / 400 + g.i) * 0.15; if (Math.hypot(g.m.position.x - playerPos.x, g.m.position.z - playerPos.z) < 1.7) collectGem(g); }
+}
+function collectGem(g) {
+  g.m.visible = false; if (S.gems.got.includes(g.i)) return; S.gems.got.push(g.i); const n = S.gems.got.length, prize = n === 12 ? 3000 : n % 4 === 0 ? 1000 : 200;
+  S.money += prize; sim.txLog('Gem hunt', prize); sim.gainXP(10); sfx('coin'); toast(`💎 Gem ${n}/12 found! +${naira(prize)}`, 'good');
+  if (!offline) net.api('gems/found', {}).then(r => { gemFound = r.found; updateTop(); }, () => { }); refresh(); save();
+}
+function gemHint() {
+  if (sceneId !== 'campus') { toast('Gems are hidden outside on campus. Go outside and look for blue diamonds.'); return; }
+  const left = gems.filter(g => g.m.visible); if (!left.length) { toast('You found all 12 gems today. New ones tomorrow!', 'good'); return; }
+  const g = left.sort((a, b) => Math.hypot(a.m.position.x - playerPos.x, a.m.position.z - playerPos.z) - Math.hypot(b.m.position.x - playerPos.x, b.m.position.z - playerPos.z))[0];
+  const dx = g.m.position.x - playerPos.x, dz = g.m.position.z - playerPos.z, d = Math.round(Math.hypot(dx, dz)), dir = ['north', 'north-east', 'east', 'south-east', 'south', 'south-west', 'west', 'north-west'][Math.round(((Math.atan2(dx, -dz) + Math.PI * 2) % (Math.PI * 2)) / (Math.PI / 4)) % 8];
+  toast(`💎 Nearest gem: about ${d} m to the ${dir}.`);
+}
 
 /* ================= map ================= */
 function bigMap() {
@@ -705,7 +857,7 @@ function bigMap() {
       playerRy = zz ? Math.atan2(fx - d.x, fz - d.z) : d.ry ?? 0; cam.yaw = cam.tYaw = playerRy + Math.PI; if (zz) { cam.pitch = cam.tPitch = 0.26; cam.dist = cam.tDist = 15; } await fade(false); } toast(`Keke dropped you at ${d.n}. −₦200`); refresh(); save(); });
     } });
 }
-$('#bMap').onclick = () => playing && bigMap(); $('#mini').onclick = () => playing && bigMap(); $('#bMenu').onclick = () => playing && menu();
+$('#bMap').onclick = () => playing && bigMap(); $('#progX').onclick = () => { stopAct = true; queued = null; }; $('#bView').onclick = () => playing && cycleView(); $('#bPhoto').onclick = () => playing && takePhoto(); $('#bMe').onclick = () => playing && meSheet(); $('#lvChip').onclick = () => playing && streakSheet(); $('#gemChip').onclick = () => playing && gemHint(); $('#cta').onclick = () => { const d = $('#cta')._d; if (d) goTowards(d); }; $('#mini').onclick = () => playing && bigMap(); $('#bMenu').onclick = () => playing && menu();
 // Walk (or jog, for long trips) to a place; from inside a building you step outside first.
 async function goTowards(d) {
   if (busy) { toast('Finish what you are doing first.'); return; }
@@ -726,37 +878,48 @@ function drawMini() {
 
 /* ================= social ================= */
 async function loadSocial() { if (offline) return; try { social = await net.api('social'); for (const r of remotes.values()) r.av.setTag(...tagFor(r.d)); pad.badges(); } catch { } }
+const PHRASES = ['How far? 👋🏾', 'Good morning o ☀️', 'Wetin dey happen?', 'No wahala 👍🏾', 'Later, my guy ✌🏾', 'Well done o 👏🏾'];
 async function profile(id) {
-  try {
-    const r = await net.api('user/' + id); const u = r.user, rel = r.rel; const fr = rel.friend, dt = rel.date;
-    const meAdult = offline ? ageFrom(acct.dob || '') >= 18 : !!acct.adult;
-    const btns = [];
-    if (!fr) btns.push({ l: 'Add friend', f: () => net.api('friend', { to: id }).then(x => { toast(x.msg, 'good'); loadSocial(); }, e => toast(e.message, 'bad')) });
-    else if (fr.status === 'pending' && !fr.mine) btns.push({ l: 'Accept friend request', f: () => net.api('friend', { to: id }).then(x => { toast(x.msg, 'good'); loadSocial(); }) });
-    else if (fr.status === 'pending') btns.push({ l: 'Friend request sent', f: () => { } });
-    else {
-      btns.push({ l: 'Message', f: () => pad.openThread(id) });
-      if (dt?.status === 'accepted') btns.push({ l: 'End relationship', cls: 'red', f: () => modal({ t: `Break up with ${u.name}?`, ch: [{ l: 'Break up', cls: 'red', f: () => net.api('date/end', { to: id }).then(() => { toast('Relationship ended.'); loadSocial(); }) }, { l: 'Cancel' }] }) });
-      else if (dt && !dt.mine) btns.push({ l: `Say yes to ${u.name}`, cls: 'pink', f: () => net.api('date', { to: id }).then(x => { toast(x.msg, 'love'); loadSocial(); }, e => toast(e.message, 'bad')) });
-      else if (dt) btns.push({ l: 'Waiting for their answer', f: () => { } });
-      else if (meAdult) btns.push({ l: 'Ask out ♥', cls: 'pink', f: () => net.api('date', { to: id }).then(x => { toast(x.msg, 'love'); loadSocial(); }, e => toast(e.message, 'bad')) });
-    }
-    const rm = remotes.get(id);
-    if (!offline && rm && Math.hypot(rm.x - playerPos.x, rm.z - playerPos.z) < 12) {
-      if (tog) { if (tog.s.players.length < 4 && !tog.s.players.some(p => p.id === id)) btns.push({ l: `Invite ${u.name} to join`, f: () => inviteTo(id, tog.s.act) }); }
-      else {
-        if (sceneId === 'campus' && (S.loc === 'sports' || S.loc === 'court')) btns.push({ l: S.loc === 'court' ? 'Play basketball together' : 'Play football together', f: () => inviteTo(id, 'ball') });
-        btns.push({ l: 'Dance together', f: () => inviteTo(id, 'dance') }, { l: 'Gist together', f: () => inviteTo(id, 'gist') });
-        if (sceneId.startsWith('room:') || sceneId === 'b:library') btns.push({ l: 'Study together', f: () => inviteTo(id, 'study') });
-      }
-    }
-    btns.push({ l: 'Wave', f: () => { emote('wave'); } });
-    btns.push({ l: 'Block', cls: 'red', f: () => net.api('block', { target: id }).then(() => { toast(`${u.name} is blocked.`); removeRemote(id); loadSocial(); }) });
-    btns.push({ l: 'Report', cls: 'red', f: () => modal({ t: `Report ${u.name}`, h: '<textarea id="rpT" maxlength="300" placeholder="What happened?"></textarea>', ch: [{ l: 'Send report', cls: 'red', f: () => net.api('report', { target: id, reason: document.querySelector('#rpT')?.value || '' }).then(() => toast('Report sent. Thank you.', 'good')) }, { l: 'Cancel' }] }) });
-    btns.push({ l: 'Close' });
-    const hall = HALLS.find(h => h.id === u.hall);
-    modal({ k: r.online ? 'Online now' : 'Offline', t: u.name, x: `${u.title ? '★ ' + u.title + ' · ' : ''}${u.level}L · ${DEPTS[u.dept]?.n || ''} · ${hall ? hall.n : ''}${u.mate ? ' · Your roommate' : ''}${dt?.status === 'accepted' ? ' · ♥ Your partner' : fr?.status === 'accepted' ? ' · Friend' : ''}`, ch: btns });
-  } catch (e) { toast(e.message, 'bad'); }
+  let r; try { r = await net.api('user/' + id); } catch (e) { toast(e.message, 'bad'); return; }
+  const u = r.user, fr = r.rel.friend, dt = r.rel.date, friend = fr?.status === 'accepted', rm = remotes.get(id), near = !offline && rm && Math.hypot(rm.x - playerPos.x, rm.z - playerPos.z) < 12;
+  const meAdult = offline ? ageFrom(acct.dob || '') >= 18 : !!acct.adult, hall = HALLS.find(h => h.id === u.hall), mineG = HALLS.find(h => h.id === acct.hall)?.g === hall?.g;
+  const where = rm ? `here ${sceneId === 'campus' ? 'on campus' : 'in ' + placeName()}` : r.online ? 'online' : 'offline';
+  const B = []; // [label, key, cls]
+  if (!fr) B.push(['Add friend', 'add']); else if (fr.status === 'pending' && !fr.mine) B.push(['Accept friend request', 'add']); else if (fr.status === 'pending') B.push(['Friend request sent', 'none']);
+  const acts = [];
+  if (near && !tog) { if (sceneId === 'campus' && (S.loc === 'sports' || S.loc === 'court')) acts.push([S.loc === 'court' ? '🏀 Play basketball' : '⚽ Play football', 'ball']); acts.push(['💃 Dance', 'dance'], ['💬 Gist', 'gist']); if (sceneId.startsWith('room:') || sceneId === 'b:library') acts.push(['📚 Study', 'study']); }
+  if (near && tog && tog.s.players.length < 4 && !tog.s.players.some(p => p.id === id)) acts.push([`Invite ${u.name} to join`, 'join']);
+  const more = [];
+  if (friend && mineG) more.push(['🚪 Invite to my room', 'room']);
+  if (friend) more.push(['🔄 Trade or give', 'trade']);
+  if (near && sceneId.startsWith('room:')) more.push(['🫣 Sneak something from their locker', 'steal']);
+  if (friend) { if (dt?.status === 'accepted') more.push(['💔 End relationship', 'breakup']); else if (dt && !dt.mine) more.push([`♥ Say yes to ${u.name}`, 'yes']); else if (dt) more.push(['♥ Waiting for their answer', 'none']); else if (meAdult) more.push(['♥ Ask out', 'ask']); }
+  openSheet(`<div class="shh">${avChip(u.look, u.name, r.online)}<div><b>${esc(u.name)}</b><small>Real player · ${esc(where)}</small></div><button class="x" data-shx type="button" aria-label="Close">✕</button></div>
+    ${friend ? `<button class="bigbtn" type="button" data-k="msg">💬 Message ${esc(u.name)}</button>` : B.map(([l, k]) => `<button class="bigbtn" type="button" data-k="${k}"${k === 'none' ? ' disabled' : ''}>${esc(l)}</button>`).join('')}
+    <div class="btn2"><button type="button" data-k="view">👤 View profile</button>${near ? '<button type="button" data-k="wave">👋 Wave</button>' : ''}</div>
+    <div class="card" id="pfV" hidden><h4>${u.title ? '★ ' + esc(u.title) : esc(u.name)}</h4><p>${u.level}L · ${esc(DEPTS[u.dept]?.n || '')}</p><p>${esc(hall ? hall.n : '')}${u.mate ? ' · Your roommate' : ''}${dt?.status === 'accepted' ? ' · ♥ Your partner' : friend ? ' · Friend' : ''}</p></div>
+    ${near ? `<div class="qp">${PHRASES.map((t, i) => `<button type="button" data-ph="${i}">${esc(t)}</button>`).join('')}</div><div class="say"><input id="sayT" maxlength="160" placeholder="Say something out loud…"><button type="button" data-k="say" aria-label="Say it">➤</button></div><p class="warnnote">Everyone near you sees it for a few seconds.</p>` : ''}
+    ${acts.length ? `<p class="warnnote" style="margin-top:10px">DO SOMETHING TOGETHER</p><div class="qp">${acts.map(([l, k]) => `<button class="w" type="button" data-t="${k}">${esc(l)}</button>`).join('')}</div>` : ''}
+    ${more.length ? `<div class="menu2">${more.map(([l, k]) => `<button type="button" data-k="${k}"${k === 'none' ? ' disabled' : ''}>${esc(l)}</button>`).join('')}</div>` : ''}
+    <p class="warnnote">Never pay real money for game money or items. It is a scam. Tap Report.</p>
+    <div class="btn2"><button type="button" data-k="report">⚠️ Report</button><button type="button" data-k="block">🚫 Block</button></div>`, b => {
+    const say = t => { if (!t) return; net.send({ t: 'chat', text: t }); sim.track('chat'); };
+    b.querySelectorAll('[data-ph]').forEach(x => x.onclick = () => { say(PHRASES[+x.dataset.ph]); sfx('pop'); });
+    b.querySelectorAll('[data-t]').forEach(x => x.onclick = () => { closeSheet(); inviteTo(id, x.dataset.t === 'join' ? tog.s.act : x.dataset.t); });
+    const done = p => p.then(x => { toast(x.msg, x.msg && /♥|love/.test(x.msg) ? 'love' : 'good'); loadSocial(); }, e => toast(e.message, 'bad'));
+    b.querySelectorAll('[data-k]').forEach(x => x.onclick = () => { const k = x.dataset.k;
+      if (k === 'view') { b.querySelector('#pfV').hidden = !b.querySelector('#pfV').hidden; return; }
+      if (k === 'say') { const i = b.querySelector('#sayT'); say(i.value.trim()); i.value = ''; return; }
+      if (k === 'wave') { emote('wave'); return; }
+      if (k === 'none') return;
+      closeSheet();
+      ({ msg: () => pad.openThread(id), add: () => done(net.api('friend', { to: id })), room: () => inviteRoom(id, u.name), trade: () => tradeWith(id, u.name), steal: () => stealFrom(id, u.name),
+        breakup: () => modal({ t: `Break up with ${u.name}?`, ch: [{ l: 'Break up', cls: 'red', f: () => net.api('date/end', { to: id }).then(() => { toast('Relationship ended.'); loadSocial(); }) }, { l: 'Cancel' }] }),
+        yes: () => done(net.api('date', { to: id })), ask: () => done(net.api('date', { to: id })),
+        block: () => net.api('block', { target: id }).then(() => { toast(`${u.name} is blocked.`); removeRemote(id); loadSocial(); }),
+        report: () => modal({ t: `Report ${u.name}`, h: '<textarea id="rpT" maxlength="300" placeholder="What happened?"></textarea>', ch: [{ l: 'Send report', cls: 'red', f: () => net.api('report', { target: id, reason: document.querySelector('#rpT')?.value || '' }).then(() => toast('Report sent. Thank you.'), e => toast(e.message, 'bad')) }, { l: 'Cancel' }] }) })[k]?.(); });
+    const i = b.querySelector('#sayT'); if (i) i.addEventListener('keydown', e => { e.stopPropagation(); if (e.key === 'Enter') { say(i.value.trim()); i.value = ''; } });
+  });
 }
 const pad = createPad({
   net, toast, modal, profile, bigMap, transcript, install, loadSocial,
@@ -765,7 +928,7 @@ const pad = createPad({
   pals: () => PALS.map(p => ({ n: p.n, r: p.r, f: Math.round(S.pals[p.id]) })),
   changed: force => { refresh(); save(force); }, quality: () => quality,
   toggleQuality: () => { quality = quality === 'high' ? 'fast' : 'high'; try { localStorage.setItem(QKEY, quality); } catch { } applyQuality(); },
-  match: k => match(k, S.day, S.hour, S.level * 10 + S.sem), track: k => { sim.track(k); save(); }, claim: id => { const e = sim.claim(id); if (!e) { sfx('coin'); save(true); } return e; }, sfxOn: () => sfxOn, toggleSfx: () => { sfxOn = !sfxOn; try { localStorage.setItem('dulife_sfx', sfxOn ? '1' : '0'); } catch { } }, saveNow: () => offline ? Promise.resolve() : net.api('state', { state: S }, 'PUT'),
+  match: k => match(k, S.day, S.hour, sim.epochDay()), track: k => { sim.track(k); save(); }, claim: id => { const e = sim.claim(id); if (!e) { sfx('coin'); save(true); } return e; }, sfxOn: () => sfxOn, toggleSfx: () => { sfxOn = !sfxOn; try { localStorage.setItem('dulife_sfx', sfxOn ? '1' : '0'); } catch { } }, saveNow: () => offline ? Promise.resolve() : net.api('state', { state: S }, 'PUT'),
   how: () => modal({ k: 'Guide', t: 'How to play', h: HOW }), logout: () => logout(), walletStipend: () => WALLET_STIPEND,
   goTo: id => {
     const d = id === 'hall' ? campus.doors.find(x => x.hall === acct.hall) : campus.doors.find(x => x.id === id);
@@ -775,6 +938,66 @@ const pad = createPad({
 function logout() {
   if (offline) return modal({ t: 'Start over?', x: 'Your current student will be replaced.', ch: [{ l: 'Start over', cls: 'red', f: () => { try { localStorage.removeItem(LKEY); } catch { } location.reload(); } }, { l: 'Cancel' }] });
   modal({ t: 'Log out?', x: 'Your progress is saved. Log back in on any device.', ch: [{ l: 'Log out', cls: 'red', f: () => { save(true); net.setToken(null); net.close(); location.reload(); } }, { l: 'Cancel' }] });
+}
+/* ---- recovery codes (forgot password) ---- */
+function showRecovery(code, first) {
+  modal({ k: 'Keep this safe', t: 'Your recovery code', h: `<div class="rcode">${esc(code)}</div><p>If you forget your password, this code lets you set a new one. Screenshot it or write it down. It works once; you get a fresh one after you use it${first ? ', and you can make a new one in Settings' : ''}. Nobody from DU Life will ever ask you for it.</p><button class="btn alt" type="button" id="rcCopy">Copy code</button>`, ok: 'I saved it', after: () => { $('#rcCopy').onclick = () => copy(code); } });
+}
+function forgotPw(pre = {}) {
+  modal({ k: 'Forgot password', t: 'Set a new password', h: `<div class="f"><label for="fU">Username</label><input id="fU" autocomplete="username" value="${esc(pre.u || '')}"></div><div class="f"><label for="fC">Recovery code</label><input id="fC" placeholder="XXXX-XXXX-XXXX" autocomplete="off" value="${esc(pre.c || '')}"></div><div class="f"><label for="fP">New password</label><input id="fP" type="password" autocomplete="new-password" minlength="6"></div><p class="fine">You got the code when you created your account. Lost it? Ask the game admin for a new one.</p>`,
+    ch: [{ l: 'Change password', f: () => { const v = { u: $('#fU').value.trim(), c: $('#fC').value.trim() }; net.api('recover', { username: v.u, code: v.c, password: $('#fP').value }).then(r => { toast(r.msg, 'good'); showRecovery(r.recovery); }, e => { toast(e.message, 'bad'); forgotPw(v); }); } }, { l: 'Cancel' }] });
+}
+function newRecovery() { modal({ k: 'Settings', t: 'New recovery code', h: '<div class="f"><label for="rP">Your password</label><input id="rP" type="password" autocomplete="current-password"></div><p class="fine">Your old code stops working.</p>', ch: [{ l: 'Make a new code', f: () => { net.api('recovery/new', { password: $('#rP').value }).then(r => showRecovery(r.recovery), e => toast(e.message, 'bad')); } }, { l: 'Cancel' }] }); }
+
+/* ---- visiting a friend's room ---- */
+let visit = null;
+const visitOk = () => visit && visit.exp > Date.now() ? visit : null;
+function acceptVisit(m) {
+  net.api('room/accept', { from: m.from.id }).then(r => { visit = { hall: r.hall, room: r.room, host: r.host?.name || m.from.name, exp: Date.now() + 30 * 60e3 }; const d = campus.doors.find(x => x.hall === r.hall); toast(`Head to ${d.n} and go up to Room ${r.room}.`, 'good'); goTowards(d); }, e => toast(e.message, 'bad'));
+}
+function inviteRoom(id, name) { net.api('room/invite', { to: id }).then(r => toast(r.msg, 'good'), e => toast(e.message, 'bad')); }
+
+/* ---- trading and items arriving (trades, returns, thefts) ---- */
+async function claimItems() {
+  if (offline || !sim) return; let r; try { r = await net.api('items/claim', {}); } catch { return; }
+  for (const x of r.items) {
+    if (x.item === 'stock') S.stock = Math.max(0, S.stock + x.n); else S.inv[x.item] = Math.max(0, (S.inv[x.item] || 0) + x.n);
+    if (x.why === 'trade') toast(`${x.n} × ${x.name} added to your locker.`, 'good'); else if (x.why === 'returned') toast(`${x.n} × ${x.name} came back to your locker.`); else if (x.why === 'stolen') toast(`You now have 1 more ${x.name}.`, 'good');
+  }
+  if (r.items.length) { refresh(); save(true); }
+}
+const ITEMN = { soap: 'Bathing soap', det: 'Detergent', garri: 'Garri pack', cereal: 'Cornflakes and milk', noodles: 'Noodles', biscuit: 'Biscuits and juice', stock: 'Snack pack' };
+const haveOf = k => k === 'stock' ? S.stock : (S.inv[k] || 0);
+function tradeWith(id, name) {
+  const opts = Object.keys(ITEMN).filter(k => haveOf(k) > 0);
+  if (!opts.length) { toast('Your locker is empty. Buy things at New Breed Supermarket first.'); return; }
+  modal({ k: 'Trade', t: `Offer something to ${name}`, h: `<div class="f"><label for="tI">Item</label><select id="tI">${opts.map(k => `<option value="${k}">${esc(ITEMN[k])} (you have ${haveOf(k)})</option>`).join('')}</select></div><div class="grid2"><div class="f"><label for="tN">How many</label><input id="tN" type="number" min="1" max="20" value="1"></div><div class="f"><label for="tP">Price in ₦ (0 = gift)</label><input id="tP" type="number" min="0" max="100000" step="50" value="0"></div></div><p class="fine">Payment comes from their DU Wallet to yours. Never pay or accept real money for game items.</p>`,
+    ch: [{ l: 'Send offer', f: () => { const k = $('#tI').value, n = Math.floor(+$('#tN').value), price = Math.floor(+$('#tP').value || 0); if (!(n >= 1) || n > haveOf(k)) { toast(`You only have ${haveOf(k)}.`, 'bad'); return; }
+      net.api('trade/offer', { to: id, item: k, n, price }).then(r => { if (k === 'stock') S.stock -= n; else S.inv[k] -= n; refresh(); save(true); toast(r.msg, 'good'); }, e => toast(e.message, 'bad')); } }, { l: 'Cancel' }] });
+}
+async function showOffers() {
+  let r; try { r = await net.api('trades'); } catch { return; }
+  const inc = r.trades.filter(t => !t.mine && t.status === 'open');
+  for (const t of inc) modal({ k: 'Trade offer', t: `${t.other.name} offers ${t.n} × ${t.itemName}`, x: t.price ? `For ₦${t.price.toLocaleString()} from your DU Wallet.` : 'As a gift. Free!', ch: [
+    { l: t.price ? `Pay ₦${t.price.toLocaleString()} and accept` : 'Accept', f: () => net.api(`trade/${t.id}/accept`, {}).then(x => { toast(x.msg, 'good'); claimItems(); pad.loadWallet?.(); sfx('coin'); }, e => toast(e.message, 'bad')) },
+    { l: 'Decline', f: () => net.api(`trade/${t.id}/decline`, {}).then(x => toast(x.msg), () => { }) }, { l: 'Later' }] });
+}
+
+/* ---- the timing challenge (stealing) ---- */
+function grabGame(title, text) {
+  return new Promise(res => {
+    let x = 0, raf = 0, done = false; const sp = 2.2 + Math.random() * 1.4, w = 0.14, c0 = 0.2 + Math.random() * 0.6;
+    const end = v => { done = true; cancelAnimationFrame(raf); res(v); };
+    modal({ k: 'Challenge', t: title, h: `<p>${esc(text)}</p><div class="ggame"><i class="z" style="left:${(c0 - w / 2) * 100}%;width:${w * 100}%"></i><b id="ggM"></b></div><p class="fine">Tap “Grab it” when the marker is inside the green zone.</p>`,
+      ch: [{ l: 'Grab it!', f: () => { const d = Math.abs(x - c0); end(d <= w / 2 ? 1 - d / w : Math.max(0, 0.45 - d)); } }, { l: 'Back out', f: () => end(null) }],
+      after: () => { const t0 = performance.now(); const step = t => { if (done) return; x = (Math.sin((t - t0) / 1000 * sp) + 1) / 2; const m = $('#ggM'); if (m) m.style.left = x * 100 + '%'; raf = requestAnimationFrame(step); }; raf = requestAnimationFrame(step); } });
+  });
+}
+async function stealFrom(id, name) {
+  modal({ k: 'Risky', t: `Sneak something from ${name}'s locker?`, x: 'It is against hall rules. If they catch you, they will know it was you and you go before the SDC.', ch: [{ l: 'Try it', cls: 'red', f: async () => {
+    const sc = await grabGame('Quietly now…', `Wait for the right moment while ${name} looks away.`); if (sc == null) return;
+    try { const r = await net.api('steal', { victim: id, skill: sc }); if (r.ok) { sfx('coin'); toast(r.msg, 'good'); sim.track('steal'); claimItems(); } else { sfx('bad'); S.rep -= 5; sim.offence('Caught stealing from a hall mate', 3); refresh(); save(true); modal({ k: 'Caught', t: 'Busted!', x: r.msg + ' Rep −5. Expect a letter from the SDC.' }); } }
+    catch (e) { toast(e.message, 'bad'); } } }, { l: 'Leave it' }] });
 }
 async function claimMoney() {
   if (offline || !sim) return;
@@ -866,6 +1089,10 @@ net.on('post', () => pad.onPost());
 net.on('money', () => claimMoney());
 net.on('notice', m => {
   const n = m.from?.name;
+  if (m.kind === 'roomInvite') { sfx('done'); const hall = HALLS.find(h => h.id === m.hall)?.n || ''; modal({ k: 'Room invite', t: `${n} invited you to their room`, x: `Room ${m.room}, ${hall}. The invite lasts 30 minutes.`, ch: [{ l: 'Go now', f: () => acceptVisit(m) }, { l: 'Later' }] }); }
+  if (m.kind === 'trade') { sfx('done'); toast(m.text, 'good'); setTimeout(showOffers, 300); }
+  if (m.kind === 'theft') { sfx('bad'); claimItems(); if (m.thief) modal({ k: 'Thief!', t: `You caught ${m.thief.name}`, x: m.text + ' You can report it to the game admin.', ch: [{ l: 'Report it', cls: 'red', f: () => net.api('report', { target: m.thief.id, reason: 'Caught trying to steal from my locker in the game' }).then(() => toast('Reported.'), () => { }) }, { l: 'Let it go' }] }); else toast(m.text, 'bad'); }
+  if (m.kind === 'text' && /declined your offer/.test(m.text || '')) claimItems();
   if (m.kind === 'friendReq') toast(`${n} sent you a friend request.`, 'good');
   if (m.kind === 'friendOk') { toast(`${n} accepted your friend request.`, 'good'); sim?.track('friend'); }
   if (m.kind === 'dateReq') modal({ k: '♥ Someone likes you', t: `${n} asked you out`, x: 'Say yes and you become a couple on campus. Your names show a heart to everyone.', ch: [{ l: 'Say yes', cls: 'pink', f: () => net.api('date', { to: m.from.id }).then(x => { toast(x.msg, 'love'); loadSocial(); }, e => toast(e.message, 'bad')) }, { l: 'Not now', f: () => net.api('date/end', { to: m.from.id }).catch(() => { }) }] });
@@ -895,8 +1122,12 @@ addEventListener('keydown', e => {
   if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA' || e.target.tagName === 'SELECT') return;
   keys[e.code] = true;
   if (!playing) return;
+  if (e.code === 'Escape' && !$('#sheet').hidden) { closeSheet(); return; }
+  if (!$('#sheet').hidden) return;
   if (e.code === 'KeyE') interact();
   if (e.code === 'KeyM') bigMap();
+  if (e.code === 'KeyU') meSheet();
+  if (e.code === 'KeyV') cycleView();
   if (e.code === 'Escape') { if (!$('#modal').hidden) { const o = mq[0], i = o?._ch?.findIndex(c => /^(Cancel|Close|Not now)$/.test(c.l)); if (i >= 0) $('#mcard').querySelector(`[data-c="${i}"]`)?.click(); return; } if (!$('#omenu').hidden) { $('#omenu').hidden = true; return; } if (pad.isOpen()) pad.close(); else menu(); }
   if (e.code === 'KeyP' || e.code === 'Tab') { e.preventDefault(); if (pad.isOpen()) pad.close(); else pad.open(); }
   if (e.code === 'Enter' && !$('#chat').hidden) { e.preventDefault(); $('#chatin').focus(); }
@@ -937,7 +1168,7 @@ if (touch) {
 /* ================= physics helpers ================= */
 /* ---- pathfinding: walk around furniture and walls instead of through them ---- */
 function findPath(sx, sz, tx, tz, R = 0.42) {
-  const cell = inter ? 0.25 : 0.5, pad = inter ? 0 : 14;
+  const cell = inter ? 0.25 : 0.5, pad = inter ? 99 : 14; // indoors search the whole room, so detours through doorways are found
   const minX = Math.max(bounds.minX, Math.min(sx, tx) - pad), maxX = Math.min(bounds.maxX, Math.max(sx, tx) + pad);
   const minZ = Math.max(bounds.minZ, Math.min(sz, tz) - pad), maxZ = Math.min(bounds.maxZ, Math.max(sz, tz) + pad);
   const W = Math.floor((maxX - minX) / cell) + 1, H = Math.floor((maxZ - minZ) / cell) + 1;
@@ -1044,7 +1275,7 @@ function frame(now) {
     let ix = 0, iy = 0;
     if (keys.KeyW || keys.ArrowUp) iy += 1; if (keys.KeyS || keys.ArrowDown) iy -= 1; if (keys.KeyD || keys.ArrowRight) ix += 1; if (keys.KeyA || keys.ArrowLeft) ix -= 1;
     ix += joy.x; iy += joy.y;
-    const manual = Math.hypot(ix, iy) > 0.15 && $('#modal').hidden && !busy;
+    const manual = Math.hypot(ix, iy) > 0.15 && $('#modal').hidden && $('#sheet').hidden && !busy;
     let mx = 0, mz = 0, speed = 0, ghost = false;
     if (manual) { path = null; const l = Math.min(1, Math.hypot(ix, iy)); const fx = -Math.sin(cam.yaw), fz = -Math.cos(cam.yaw), rx = Math.cos(cam.yaw), rz = -Math.sin(cam.yaw); mx = fx * iy + rx * ix; mz = fz * iy + rz * ix; const m = Math.hypot(mx, mz); mx /= m; mz /= m; speed = (keys.ShiftLeft || keys.ShiftRight || l > 0.95 && joy.on ? 9 : 5.2) * (joy.on ? Math.max(0.5, l) : 1); }
     else if (path && path.length) { const tg = path[0]; const dx = tg.x - playerPos.x, dz = tg.z - playerPos.z, d = Math.hypot(dx, dz); ghost = tg.ghost; if (d < 0.45) { path.shift(); if (!path.length) path = null; } else { mx = dx / d; mz = dz / d; speed = path.run ? 9 : d > 20 && !inter ? 8 : 5.2; } }
@@ -1059,11 +1290,11 @@ function frame(now) {
       if (!['sleep', 'study', 'sit'].includes(curAnim) || !busy) setAnim(speed > 7 ? 'run' : 'walk');
       if (sceneId === 'campus' && sim.walked(moved)) refresh();
     } else if ((curAnim === 'walk' || curAnim === 'run') && !busy) setAnim('idle');
-    // the campus clock keeps moving while you stand around: 1 game minute every 3 seconds
-    if (!busy && !tog && speed === 0 && $('#modal').hidden && !pad.isOpen?.() && !document.hidden) { idleAcc += dt; if (idleAcc >= 6) { idleAcc = 0; sim.idle(2 / 60); refresh(); } }
+    // the real-life clock: every second the rules check the time (classes, chapel, curfew, needs)
+    idleAcc += dt; if (idleAcc >= 1) { idleAcc = 0; const m0 = Math.floor(S.hour * 60); sim.tick(); if (String(sim.epochDay()) !== gemKey) setupGems(); if (Math.floor(S.hour * 60) !== m0) refresh(); }
     updateTog(dt);
     player.root.position.copy(playerPos); player.root.rotation.y = playerRy; player.update(dt, speed || actSpeed);
-    if (sceneId === 'campus') updateMatches(dt, now);
+    if (sceneId === 'campus') { updateMatches(dt, now); updateGems(dt, now); }
     // triggers
     promptFor = null;
     if (sceneId === 'campus') {
@@ -1112,11 +1343,12 @@ addEventListener('resize', resize);
 async function startGame(state, fresh) {
   if (!DEPTS[acct.dept]) { acct.dept = Object.keys(DEPTS).find(k => DEPTS[k].f === 'FCAS') || 'CSC'; toast('Your old course is no longer offered in DU Life, so you were moved to ' + DEPTS[acct.dept].n + '.'); }
   S = state; S.outfit = S.outfit || acct.look?.outfit || 'corporate'; acct.look.outfit = S.outfit;
-  sim = createSim(acct, S, hooks);
+  sim = createSim(acct, S, hooks); sim.tick(); setupGems();
+  if (!offline) { const pollOn = () => net.api('health').then(r => { onlineN = r.online; updateTop(); }, () => { }); pollOn(); clearInterval(window.__onl); window.__onl = setInterval(pollOn, 60000); net.api('gems').then(r => { gemFound = r.found; }, () => { }); }
   if (preview) { scene.remove(preview.root); preview.dispose(); preview = null; }
   hideScreen(); makePlayer(); playing = true; mode = 'play';
   $('#hud').hidden = false; $('#chat').hidden = touch; $('#joy').hidden = !touch;
-  if (!offline) { net.connect(); await loadSocial(); claimMoney(); }
+  if (!offline) { net.connect(); await loadSocial(); claimMoney(); claimItems(); setTimeout(showOffers, 2500); }
   const id = `room:${acct.hall}:${acct.room}`;
   await goScene(id, { instant: true });
   const b = inter.hot.find(h => h.id === myBedSpot()); if (b) { playerPos.set(b.x, 0, b.z + 1.3); player.root.position.copy(playerPos); }
@@ -1149,8 +1381,8 @@ async function boot() {
   authScreen(net.token || (() => { try { return localStorage.getItem('dulife_known'); } catch { return null; } })() ? 'login' : 'signup');
 }
 try { if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) navigator.serviceWorker.register('sw.js').catch(() => { }); } catch { }
-if (/debug/.test(location.search)) { window.__go = (id, h) => { if (h != null) S.hour = h; return goScene(id); }; window.__enter = id => enterDoor(campus.doors.find(d => d.id === id)); window.__tp = async id => { const d = campus.doors.find(x => x.id === id || x.n === id); if (sceneId !== 'campus') await goScene('campus', { door: d }); playerPos.set(d.x, 0, d.z); path = null; const zz = d.zone && ZONES.find(z => z.id === d.id); let fx = zz?.x, fz = zz?.z; if (zz) { const pts = Object.values(ZSPOTS).map(q => q.chipAt || q).filter(q => Math.abs(q.x - zz.x) < zz.w / 2 + 8 && Math.abs(q.z - zz.z) < zz.d / 2 + 8); if (pts.length) { fx = pts.reduce((a, q) => a + q.x, 0) / pts.length; fz = pts.reduce((a, q) => a + q.z, 0) / pts.length; } } playerRy = zz ? Math.atan2(fx - d.x, fz - d.z) : d.ry ?? 0; cam.yaw = cam.tYaw = playerRy + Math.PI; if (zz) { cam.pitch = cam.tPitch = 0.26; cam.dist = cam.tDist = 15; } refresh(); }; window.__game = () => ({ S, sim, acct, offline, sceneId, playing, busy }); window.__objs = () => objectsHere().map(o => { const at = o.h.chipAt || o.h; pv.set(at.x, (o.h.y || 0) + (inter ? 1.55 : 2.4), at.z).project(camera); return { key: o.key, d: Math.hypot(at.x - playerPos.x, at.z - playerPos.z).toFixed(1), sx: Math.round((pv.x + 1) / 2 * innerWidth), sy: Math.round((1 - pv.y) / 2 * innerHeight), z: pv.z.toFixed(3) }; }); }
-window.__profile = id => profile(id); window.__setHour = h => { S.hour = h; refresh(); }; window.__mv = () => Object.fromEntries(Object.entries(MV).map(([k, v]) => [k, { men: v.men.length, key: v.key }])); window.__pos = () => [playerPos.x, playerPos.z];
-window.__walk = (x, z) => walkPath(x, z, false); window.__path = (x, z) => findPath(playerPos.x, playerPos.z, x, z); window.__cols = () => colliders; window.__tog = () => tog && { ...tog.s }; window.__match = k => gm(k); window.__remotes = () => [...remotes.values()].map(r => ({ id: r.d.id, x: r.x, z: r.z, a: r.a, title: r.d.title }));
+if (/debug/.test(location.search)) { window.__tl = []; window.__go = (id, h) => { if (h != null) S.hour = h; return goScene(id); }; window.__enter = id => enterDoor(campus.doors.find(d => d.id === id)); window.__tp = async id => { const d = campus.doors.find(x => x.id === id || x.n === id); if (sceneId !== 'campus') await goScene('campus', { door: d }); playerPos.set(d.x, 0, d.z); path = null; const zz = d.zone && ZONES.find(z => z.id === d.id); let fx = zz?.x, fz = zz?.z; if (zz) { const pts = Object.values(ZSPOTS).map(q => q.chipAt || q).filter(q => Math.abs(q.x - zz.x) < zz.w / 2 + 8 && Math.abs(q.z - zz.z) < zz.d / 2 + 8); if (pts.length) { fx = pts.reduce((a, q) => a + q.x, 0) / pts.length; fz = pts.reduce((a, q) => a + q.z, 0) / pts.length; } } playerRy = zz ? Math.atan2(fx - d.x, fz - d.z) : d.ry ?? 0; cam.yaw = cam.tYaw = playerRy + Math.PI; if (zz) { cam.pitch = cam.tPitch = 0.26; cam.dist = cam.tDist = 15; } refresh(); }; window.__game = () => ({ S, sim, acct, offline, sceneId, playing, busy }); window.__objs = () => objectsHere().map(o => { const at = o.h.chipAt || o.h; pv.set(at.x, (o.h.y || 0) + (inter ? 1.55 : 2.4), at.z).project(camera); return { key: o.key, d: Math.hypot(at.x - playerPos.x, at.z - playerPos.z).toFixed(1), sx: Math.round((pv.x + 1) / 2 * innerWidth), sy: Math.round((1 - pv.y) / 2 * innerHeight), z: pv.z.toFixed(3) }; }); }
+window.__profile = id => profile(id); window.__setHour = h => { const cur = hourOf(Date.now() + clockOff); clockOff += (h - cur) * 3600e3; S.lastTick = Date.now() + clockOff; S.lastDay = sim.epochDay(); sim.tick(); refresh(); }; window.__setDay = d => { S.semStart = sim.epochDay() - d + 1 - (S.dayShift || 0); sim.tick(); refresh(); }; window.__mv = () => Object.fromEntries(Object.entries(MV).map(([k, v]) => [k, { men: v.men.length, key: v.key }])); window.__pos = () => [playerPos.x, playerPos.z];
+window.__walk = (x, z) => walkPath(x, z, false); window.__path = (x, z) => findPath(playerPos.x, playerPos.z, x, z) || findPath(playerPos.x, playerPos.z, x, z, 0.3) || findPath(playerPos.x, playerPos.z, x, z, 0.2); window.__cols = () => colliders; window.__tog = () => tog && { ...tog.s }; window.__match = k => gm(k); window.__remotes = () => [...remotes.values()].map(r => ({ id: r.d.id, x: r.x, z: r.z, a: r.a, title: r.d.title }));
 window.__dbg = () => ({ cam: camera.position.toArray().map(v => +v.toFixed(2)), p: playerPos.toArray(), scene: sceneId, inter: !!inter, kids: inter ? inter.group.children.length : 0, dist: cam.dist, yaw: cam.yaw, pitch: cam.pitch, outdoor: outdoor.visible });
 boot();

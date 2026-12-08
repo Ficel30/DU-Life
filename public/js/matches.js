@@ -23,12 +23,12 @@ function fixture(kind, key) {
 }
 const hr = h => { const H = Math.floor(h) % 24, M = Math.round((h % 1) * 60); return `${H % 12 || 12}${M ? ':' + String(M).padStart(2, '0') : ''}${H < 12 ? 'am' : 'pm'}`; };
 
-// The live match today, or the next one. salt separates semesters.
+// The live match today, or the next one. salt is the real day number, so every player sees the same fixtures.
 export function match(kind, day, hour, salt = 0) {
   const sc = SCHED[kind]; if (!sc) return null;
   let d = day; const dw = x => (x - 1) % 7;
   if (!(sc.days.includes(dw(d)) && hour < sc.start + sc.len)) { d++; while (!sc.days.includes(dw(d))) d++; }
-  const f = fixture(kind, salt * 1000 + d), off = (d - day) * 24, startH = sc.start + off, endH = startH + sc.len;
+  const f = fixture(kind, salt + (d - day)), off = (d - day) * 24, startH = sc.start + off, endH = startH + sc.len;
   const live = d === day && hour >= sc.start && hour < endH, frac = live ? (hour - sc.start) / sc.len : 0;
   const score = [0, 0]; let clock = '';
   if (kind === 'football') { const min = Math.min(90, Math.floor(frac * 90) + 1); if (live) for (const [m, t] of f.ev) if (m <= min) score[t]++; clock = min > 45 && min < 48 ? 'Half time' : `${min}'`; }
