@@ -633,7 +633,7 @@ const fairCash = u => { const st = jp(u.state) || {}, a = START_ALLOW[st.start] 
 // one-time clean-up after the freelance-gig glitch (Dec 2026): bring inflated cash back to a fair amount
 setTimeout(async () => {
   try {
-    const K = process.env.MONEY_FIX_KEY || 'fix-money-2'; // run 2: again after old versions were locked out if (await store.getKV(K)) return; await store.setKV(K, { started: Date.now() }); const done = [];
+    const K = process.env.MONEY_FIX_KEY || 'fix-money-2'; /* run 2: again after old versions were locked out */ if (await store.getKV(K)) return; await store.setKV(K, { started: Date.now() }); const done = [];
     for (const u of await store.allUsers()) { const c = cashOf(u), f = fairCash(u); if (c > f) { await cashAdj(u.id, f - c, 'Money made through the freelance and hustle glitch was removed. Your cash is back to a fair amount.'); done.push({ id: u.id, name: u.name, from: c, to: f }); } }
     await store.setKV(K, { at: Date.now(), done }); if (done.length) console.log(K + ':', done.length, 'accounts reset');
   } catch (e) { console.error('fix-money-1', e); }
