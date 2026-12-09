@@ -41,7 +41,7 @@ export function createNet() {
       ws = new WebSocket(u);
       ws.onopen = () => { retry = 0; N.emit('open'); queue.splice(0).forEach(m => ws.send(m)); };
       ws.onmessage = e => { let m; try { m = JSON.parse(e.data); } catch { return; } N.emit(m.t, m); };
-      ws.onclose = e => { N.emit('close', e); if (e.code >= 4001 && e.code <= 4004) { wantOpen = false; N.emit('kicked', e.code); return; } if (wantOpen) setTimeout(() => N.connect(), Math.min(15000, 1000 * 2 ** retry++)); };
+      ws.onclose = e => { N.emit('close', e); if (e.code >= 4001 && e.code <= 4005) { wantOpen = false; N.emit('kicked', e.code); return; } if (wantOpen) setTimeout(() => N.connect(), Math.min(15000, 1000 * 2 ** retry++)); };
     },
     // Returns false when the message could not be sent (not connected). A scene join is kept and sent on reconnect.
     send(m) { const s = JSON.stringify(m); if (ws && ws.readyState === 1) { ws.send(s); return true; } if (m.t === 'join') queue = [s]; return false; },

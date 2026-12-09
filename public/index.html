@@ -507,6 +507,35 @@ table.res{width:100%;border-collapse:collapse;font-size:15px;margin:8px 0}
 @media (max-width:900px){#hudC{max-width:calc(100% - 200px)}.time .row1{gap:8px;font-size:13px}.time .on{display:none}#hudL{width:220px}#chat{width:260px}}
 @media (max-width:560px){#hudC{max-width:calc(100% - 120px);left:auto;right:130px;transform:none}.time .sub{display:none}.time .md{display:none}#hudTL{top:64px}#hudL{width:200px;padding:8px}#hudL .need em{display:none}.chip2 small{display:none}#cta{bottom:auto;top:auto;bottom:calc(46vh + 10px);font-size:14px;padding:9px 16px}}
 #chat{bottom:206px}#hudL{top:auto}
+#pad .dev.again{animation:none}
+@media (max-width:860px){body.hinton #hudR,body.hinton #hudTL{top:134px}}
+@media (max-width:560px){body.hinton #hudR,body.hinton #hudTL{top:124px}}
+#sheet .ring.sm small{display:none}
+@media (max-width:860px){.placeon #prompt{display:none!important}}
+#pad .csearch{display:flex;align-items:center;gap:8px;background:#fff;border:1px solid #e3e7e1;border-radius:999px;padding:8px 14px;margin:2px 0 10px}#pad .csearch input{border:0;outline:0;flex:1;font:inherit;background:none;min-width:0}#pad .csearch .ico{width:18px;height:18px;color:#7a857d}
+#pad .cfil{display:flex;gap:6px;margin-bottom:10px}#pad .cfil button{border:1px solid #e3e7e1;background:#fff;border-radius:999px;padding:5px 12px;font-weight:800;font-size:13px;display:flex;align-items:center;gap:5px}#pad .cfil button[aria-pressed=true]{background:#e9e1ff;border-color:#cdbcff;color:#4a2a9c}#pad .cfil i{font-style:normal;background:#7b4fd6;color:#fff;border-radius:999px;padding:0 6px;font-size:11px}#pad .cfil .dot{width:8px;height:8px;border-radius:50%;background:#2fbf71;display:inline-block}
+#pad .crow.chat{background:#fff;border-radius:16px;margin-bottom:6px}#pad .crow .cmeta{display:flex;flex-direction:column;align-items:flex-end;gap:4px;margin-left:auto}#pad .crow .cmeta small{color:#8a948c;font-size:11.5px}#pad .ub{font-style:normal;background:#7b4fd6;color:#fff;border-radius:999px;min-width:20px;text-align:center;padding:1px 6px;font-size:11.5px;font-weight:800}
+#pad .ah.th{display:flex;align-items:center;gap:6px}#pad .ah.th .who{flex:1;display:flex;align-items:center;gap:8px;background:none;border:0;text-align:left;min-width:0}#pad .ah.th .who b{display:block;font-size:16px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}#pad .ah.th .who small{color:#2e8a47;font-weight:700;font-size:12px}
+#pad .dsep{text-align:center;margin:12px 0 8px}#pad .dsep span{background:#fff;border-radius:999px;padding:3px 12px;font-size:12px;font-weight:800;color:#6c776f;box-shadow:0 1px 3px rgba(0,0,0,.06)}
+#pad .newsep{display:flex;align-items:center;gap:8px;margin:10px 0;color:#d04b2f;font-size:12px;font-weight:800}#pad .newsep::before,#pad .newsep::after{content:'';flex:1;height:1px;background:#f0b7a8}
+#pad .tray{display:grid;grid-template-columns:1fr 1fr;gap:8px;padding:10px 12px 0;background:#f2f4f1}#pad .tray button{background:#fff;border:0;border-radius:14px;padding:10px;text-align:left;display:grid;gap:1px}#pad .tray span{font-size:20px}#pad .tray b{font-size:14px}#pad .tray small{color:#7a857d;font-size:11.5px}
+#pad .compose .plus{flex:none;background:#eceff0;width:36px;height:36px}
+#pad .cmenu{position:absolute;inset:0;background:rgba(10,15,12,.35);display:flex;align-items:flex-end;z-index:5;border-radius:inherit}#pad .cmenu .cm{background:#f4f5f3;width:100%;border-radius:22px 22px 0 0;padding:12px;max-height:80%;overflow:auto;animation:slideup .2s}
+#pad .cmh{display:flex;align-items:center;gap:8px;padding:4px 4px 10px}#pad .cmh b{flex:1}#pad .cmi{display:flex;align-items:center;gap:12px;width:100%;background:#fff;border:0;border-radius:14px;padding:11px 12px;margin-bottom:6px;text-align:left}#pad .cmi span{font-size:18px}#pad .cmi b{display:block}#pad .cmi small{color:#7a857d}#pad .cmi.red{background:#fde8e3}#pad .cmi.red b{color:#b3261e}
+@keyframes slideup{from{transform:translateY(40px);opacity:.4}to{transform:none;opacity:1}}
+#pad .scr{position:relative}
+.cleanb{grid-column:1/-1;align-self:flex-start;margin-top:0;background:rgba(255,255,255,.9);border:0;border-radius:999px;padding:4px 11px;font:800 12px 'Nunito',system-ui,sans-serif;color:#33453a;box-shadow:0 3px 10px rgba(0,0,0,.15);cursor:pointer}
+body.clean #hudL,body.clean #gemChip,body.clean #chat,body.clean #mini,body.clean #hint,body.clean .time .sub,body.clean #stk{display:none!important}
+@media (max-width:860px){#place:not([hidden])~#joy{bottom:calc(var(--ph,46vh) + 14px)}.placeon #cta{bottom:calc(var(--ph,46vh) + 12px)}#place .more#bFold{font-weight:800;color:#1a5fd0}}
+#screen.welcome{background:linear-gradient(180deg,rgba(255,255,255,.0) 40%,rgba(8,30,20,.35));place-items:stretch}
+.wel{display:flex;flex-direction:column;align-items:center;justify-content:space-between;min-height:calc(100vh - 32px);padding:4vh 0 2vh}
+.wlogo{text-align:center}.wlogo .logo{font-size:clamp(54px,9vw,84px);text-shadow:0 4px 0 rgba(0,0,0,.12)}.wlogo p{margin:0;font-weight:800;color:#24402f;background:rgba(255,255,255,.75);display:inline-block;padding:3px 12px;border-radius:999px}
+.wcard{background:rgba(255,255,255,.96);border-radius:26px;box-shadow:0 22px 60px rgba(0,0,0,.35);padding:16px;width:min(360px,100%);margin-top:auto}
+.wme{display:flex;gap:12px;align-items:center;background:#f2f5f0;border-radius:16px;padding:10px 12px}.wme .av{width:46px;height:46px;border-radius:50%;display:grid;place-items:center;font:800 16px 'Baloo 2'}.wme b{display:block;font-size:17px}.wme small{color:#667569;font-weight:700}
+.wgo{width:100%;margin-top:12px;background:linear-gradient(180deg,#22a35a,#14753d)!important;color:#fff!important;box-shadow:0 5px 0 #0c4f29!important;font-size:20px!important;padding:14px!important;border-radius:16px!important}
+.wfoot{display:flex;justify-content:space-between;align-items:center;margin-top:12px;font-size:13px;color:#667569}.wfoot .linkb{color:#1a5fd0;font-weight:800}
+.wpill{margin-top:12px;background:rgba(255,255,255,.92);border:0;border-radius:999px;padding:8px 16px;font-weight:800;box-shadow:0 4px 14px rgba(0,0,0,.2)}
+#sheet .pfc .pfh{display:flex;gap:12px;align-items:center}#sheet .ring.sm{width:58px;height:58px}#sheet .ring.sm b{font-size:20px}#sheet .chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}#sheet .chips span{background:#f1f5ee;border-radius:999px;padding:4px 10px;font-size:12.5px;font-weight:800}#sheet .chips span.gold{background:#fff3c4;color:#7a5500}
 #screen{background:radial-gradient(1200px 600px at 50% -10%,rgba(255,194,46,.18),transparent 60%),linear-gradient(180deg,rgba(8,30,20,.35),rgba(8,30,20,.65))}
 #screen>.sheet{border:0;border-radius:28px;box-shadow:0 24px 70px rgba(0,0,0,.38),0 0 0 1px rgba(255,255,255,.6) inset}
 #screen>.sheet .lead{color:#55665d;font-size:16px}
@@ -544,7 +573,7 @@ table.res{width:100%;border-collapse:collapse;font-size:15px;margin:8px 0}
 <div id="hud" hidden>
  <div id="hudC"><div class="time" id="time"></div><button id="hint" type="button" hidden></button></div>
  <div id="hudTL"><button id="lvChip" type="button" aria-label="Your streak and level"><svg viewBox="0 0 40 40" aria-hidden="true"><circle cx="20" cy="20" r="16" class="rb"/><circle cx="20" cy="20" r="16" class="rf" id="lvArc"/></svg><b id="lvN">1</b></button><span class="chip" id="stk" title="Daily streak">🔥0</span>
-  <button id="gemChip" type="button" class="chip2"><span class="gi">💎</span><span><b>Daily gem hunt</b><small id="gemT">0/12 found</small></span></button></div>
+  <button id="gemChip" type="button" class="chip2"><span class="gi">💎</span><span><b>Daily gem hunt</b><small id="gemT">0/12 found</small></span></button><button id="bClean" type="button" class="cleanb" aria-pressed="false">⌃ Clean screen</button></div>
  <div id="hudL" class="glass"></div>
  <div id="hudR"><div class="figs" id="figs" hidden></div><canvas id="mini" class="glass" width="416" height="380" title="Open the campus map"></canvas>
   <div class="hbtns"><button class="hb main" id="bPad" type="button" title="Open your Pad (P)"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="2.5" width="14" height="19" rx="3"/><path d="M10 18.5h4"/></svg>Pad<span class="dot" id="padDot" hidden>0</span></button><button class="hb" id="bMap" type="button" title="Campus map (M)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4.5 3.5 6.5v13L9 17.5l6 2 5.5-2v-13L15 6.5z"/><path d="M9 4.5v13M15 6.5v13"/></svg>Map</button><button class="hb" id="bMenu" type="button" title="Menu (Esc)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4.5 7h15M4.5 12h15M4.5 17h15"/></svg>Menu</button></div>

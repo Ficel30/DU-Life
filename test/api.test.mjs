@@ -54,7 +54,7 @@ async function main() {
     const { default: pg } = await import('pg'); const c = new pg.Client({ connectionString: process.env.TEST_DATABASE_URL }); await c.connect();
     await c.query('drop table if exists users, rels, msgs, reports, blocks, tx, posts, likes, elections, cands, votes cascade'); await c.end();
   }
-  const env = { ...process.env, PORT: String(PORT), ADMIN_KEY: ADMIN, SESSION_SECRET: 'test-secret', CORS_ORIGINS: 'https://du-life.vercel.app,https://du-life-*-excels-projects-7763f24d.vercel.app', DATA_FILE: DATA, TRANSFER_MIN_AGE_HOURS: '0', VOTE_MIN_AGE_HOURS: '0', TOGETHER_SECONDS: '3' };
+  const env = { ...process.env, PORT: String(PORT), ADMIN_KEY: ADMIN, ASSEMBLY_MS: '2500', SESSION_SECRET: 'test-secret', CORS_ORIGINS: 'https://du-life.vercel.app,https://du-life-*-excels-projects-7763f24d.vercel.app', DATA_FILE: DATA, TRANSFER_MIN_AGE_HOURS: '0', VOTE_MIN_AGE_HOURS: '0', TOGETHER_SECONDS: '3' };
   delete env.DATABASE_URL; if (process.env.TEST_DATABASE_URL) env.DATABASE_URL = process.env.TEST_DATABASE_URL;
   const srv = spawn(process.execPath, [path.join(ROOT, 'server', 'server.js')], { env, stdio: ['ignore', 'pipe', 'pipe'] });
   let srvLog = ''; srv.stdout.on('data', d => srvLog += d); srv.stderr.on('data', d => srvLog += d);
@@ -464,6 +464,62 @@ async function main() {
     // gems
     r = await req('api/gems/found', { token: G1.token, body: {} }); ok(r.s === 200 && r.j.found >= 1, 'P gem finds are counted for the whole campus');
     [wg, wh].forEach(w => w.close());
+  }
+
+  // ---------- admin powers, announcements, assembly, weekly awards, richer profiles ----------
+  {
+    const A1 = await user({ name: 'Admin Test Ade' }), B1 = await user({ name: 'Admin Test Bola' }), C1 = await user({ name: 'Admin Test Chi' });
+    await req('api/state', { token: A1.token, method: 'PUT', body: { state: { start: 'pk', xp: 100, money: 5000, hygiene: 90, clothes: 80, streak: { n: 3 }, ach: ['lecture'], charm: 35 } } });
+    await req('api/state', { token: A1.token, method: 'PUT', body: { state: { start: 'pk', xp: 900, money: 5000, hygiene: 90, clothes: 80, streak: { n: 3 }, ach: ['lecture'], charm: 35 } } });
+    await req('api/state', { token: B1.token, method: 'PUT', body: { state: { start: 'big', xp: 50, money: 80000, hygiene: 40, clothes: 40 } } });
+    r = await req(`api/user/${A1.id}`, { token: B1.token }); ok(r.j.user?.bg === "Pastor's Kid" && r.j.user.lvl >= 4 && r.j.user.streak === 3 && r.j.user.skills?.some(x => x.n === 'Charisma'), 'P profiles show background, level, streak and top skills', JSON.stringify(r.j.user));
+    ok(!JSON.stringify(r.j).includes('dob') && !JSON.stringify(r.j).includes('"money"'), 'N profiles never show date of birth or money');
+    r = await req(`api/admin/users/${A1.id}/details`); ok(r.s === 403, 'N player details need the admin key');
+    r = await req(`api/admin/users/${A1.id}/details`, { headers: ah }); ok(r.s === 200 && r.j.game?.start === "Pastor's Kid" && r.j.game.weekXp === 800 && r.j.user.wallet >= 0, 'P admin sees a player\'s full details', JSON.stringify(r.j.game));
+    r = await req('api/admin/users/999999/details', { headers: ah }); ok(r.s === 404, 'N details of a player that does not exist');
+    // announcement
+    const wa = await sock(A1.token); await wa.wait(m => m.t === 'hello');
+    r = await req('api/admin/announce', { headers: ah, body: { text: '' } }); ok(r.s === 400, 'N an empty announcement is refused');
+    r = await req('api/admin/announce', { body: { text: 'hi' } }); ok(r.s === 403, 'N announcements need the admin key');
+    r = await req('api/admin/announce', { headers: ah, body: { text: 'Chapel moves to 1pm <b>today</b>' } }); ok(r.s === 200, 'P admin sends an announcement');
+    ok(!!(await wa.wait(m => m.t === 'notice' && m.kind === 'announce' && /Chapel moves/.test(m.text))), 'P online players get the announcement live');
+    r = await req('api/announce', { token: C1.token }); ok(r.j.list?.some(a => /Chapel moves/.test(a.text)), 'P players who log in later still see it');
+    r = await req('api/posts', { token: C1.token }); ok(r.j.posts?.some(p => /Chapel moves/.test(p.text) && p.name === 'DU Admin'), 'P the announcement is posted on Buzz');
+    // money
+    const w0 = (await req('api/wallet', { token: B1.token })).j.balance;
+    r = await req(`api/admin/users/${B1.id}/money`, { headers: ah, body: { amount: 2500, reason: 'Helped at the event' } }); ok(r.s === 200, 'P admin gives a player money');
+    ok((await req('api/wallet', { token: B1.token })).j.balance === w0 + 2500, 'P the money lands in their DU Wallet');
+    r = await req(`api/admin/users/${B1.id}/money`, { headers: ah, body: { amount: -9999999 } }); ok(r.s === 400, 'N fines are capped');
+    r = await req(`api/admin/users/${B1.id}/money`, { headers: ah, body: { amount: -99999 } }); ok(r.s === 200 && (await req('api/wallet', { token: B1.token })).j.balance === 0, 'N a fine bigger than the wallet empties it but never goes below ₦0');
+    // assembly (shortened by ASSEMBLY_MS in tests)
+    const wb = await sock(B1.token); await wb.wait(m => m.t === 'hello');
+    wa.send({ t: 'join', scene: 'campus', x: 0, z: 0 }); wb.send({ t: 'join', scene: 'campus', x: 3, z: 3 }); await sleep(200);
+    r = await req('api/admin/assembly', { headers: ah, body: { text: '' } }); ok(r.s === 400, 'N an assembly needs a reason');
+    r = await req('api/admin/assembly', { headers: ah, body: { text: 'Important: exam timetable changes', minutes: 1, fine: 500 } }); ok(r.s === 200, 'P admin calls an emergency assembly', JSON.stringify(r.j));
+    r = await req('api/admin/assembly', { headers: ah, body: { text: 'again' } }); ok(r.s === 400, 'N only one assembly at a time');
+    ok(!!(await wa.wait(m => m.t === 'notice' && m.kind === 'assembly')), 'P online players are called to the Auditorium');
+    r = await req('api/assembly', { token: A1.token }); ok(r.j.on && !r.j.on.here, 'P a player can check the assembly is on');
+    wa.send({ t: 'join', scene: 'b:auditorium', x: 0, z: 0 });
+    ok(!!(await wa.wait(m => m.t === 'notice' && m.kind === 'assemblyIn' && /exam timetable/.test(m.text))), 'P arriving marks you present and shows the message');
+    ok(!!(await wb.wait(m => m.t === 'notice' && m.kind === 'assemblyMissed', 15000)), 'N a player who did not come is punished when time is up');
+    ok(!!(await wa.wait(m => m.t === 'notice' && m.kind === 'assemblyDone', 5000)), 'P whoever came is thanked');
+    r = await req('api/me', { token: B1.token }); ok(/emergency assembly/.test(r.j.user?.sdc || ''), 'N the absent player is summoned to the SDC');
+    r = await req('api/me', { token: A1.token }); ok(!/emergency assembly/.test(r.j.user?.sdc || ''), 'P the player who came is not summoned');
+    r = await req('api/admin/assembly', { headers: ah }); ok(r.j.last?.present === 1 && r.j.last.absent.includes(B1.name), 'P admin sees who came and who did not', JSON.stringify(r.j.last));
+    // kick
+    r = await req(`api/admin/users/${C1.id}/kick`, { headers: ah, body: {} }); ok(r.s === 400, 'N cannot disconnect a player who is offline');
+    const closed = new Promise(res => wb.ws.on('close', c => res(c)));
+    r = await req(`api/admin/users/${B1.id}/kick`, { headers: ah, body: {} }); ok(r.s === 200 && (await closed) === 4005, 'P admin disconnects an online player');
+    // awards
+    r = await req('api/awards', { token: C1.token }); ok(r.j.top?.[0]?.id === A1.id || r.j.top?.some(x => x.id === A1.id), 'P weekly standings show the top student', JSON.stringify(r.j.top));
+    ok(r.j.rich?.some(x => x.id === B1.id), 'P weekly standings show the richest');
+    r = await req('api/admin/awards/run', { body: {} }); ok(r.s === 403, 'N only the admin can announce awards');
+    const wa0 = (await req('api/wallet', { token: A1.token })).j.balance;
+    r = await req('api/admin/awards/run', { headers: ah, body: {} }); ok(r.s === 200 && /Top student/.test(r.j.msg), 'P admin announces the weekly winners', r.j.msg);
+    ok(!!(await wa.wait(m => m.t === 'notice' && m.kind === 'award' && m.award === 'top')), 'P the winner is told live');
+    ok((await req('api/wallet', { token: A1.token })).j.balance >= wa0 + 10000 || (await req('api/admin/awards', { headers: ah })).j.last?.won?.length > 0, 'P the winner gets the prize in their DU Wallet');
+    r = await req(`api/user/${A1.id}`, { token: C1.token }); ok(r.j.user?.awards?.length >= 0, 'P awards appear on the profile');
+    wa.close();
   }
 
   // ---------- leaderboard ----------

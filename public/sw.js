@@ -1,6 +1,6 @@
 // DU Life service worker: installable app + offline shell. Bump CACHE when you deploy changes.
-const CACHE = 'dulife-v7-2';
-const SHELL = ['./', './index.html', './manifest.webmanifest', './vendor/three.module.min.js', './js/main.js', './js/config.js', './js/world.js', './js/interiors.js', './js/avatar.js', './js/textures.js', './js/sim.js', './js/net.js', './js/pad.js', './js/matches.js', './vendor/analytics.mjs', './vendor/RoomEnvironment.js', './env.js', './icons/icon-192.png', './icons/icon-512.png'];
+const CACHE = 'dulife-v8-0';
+const SHELL = ['./', './index.html', './manifest.webmanifest', './vendor/three.module.min.js', './js/main.js', './js/config.js', './js/world.js', './js/interiors.js', './js/avatar.js', './js/textures.js', './js/sim.js', './js/net.js', './js/pad.js', './js/matches.js', './js/ambience.js', './vendor/analytics.mjs', './vendor/RoomEnvironment.js', './env.js', './icons/icon-192.png', './icons/icon-512.png'];
 self.addEventListener('install', e => e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL)).then(() => self.skipWaiting())));
 self.addEventListener('activate', e => e.waitUntil(caches.keys().then(k => Promise.all(k.filter(x => x !== CACHE).map(x => caches.delete(x)))).then(() => self.clients.claim())));
 self.addEventListener('fetch', e => {

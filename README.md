@@ -38,6 +38,14 @@ Fan-made game. Not an official Dominion University product.
 - **Trade with friends:** offer soap, detergent, garri, noodles and other locker items as a gift or for a price paid from your DU Wallet. The items wait with the offer until your friend accepts (or come back if they decline or you cancel).
 - **Steal, if you dare:** in a friend's room you can try to sneak something from their locker with a timing challenge. The server decides: a good grab usually works and the owner only finds something missing; a bad one gets you caught, named to the owner and sent to the SDC. You can also try to shoplift at New Breed (the guard may catch you) or sneak Tobi's food.
 - **Forgot password:** sign-up gives a one-time recovery code (XXXX-XXXX-XXXX). Use it with "Forgot password?" on the login screen to set a new password; you get a fresh code each time. Make a new one any time in Settings, or ask the admin for one.
+- **Curfew gate:** from 10pm to 5am the porter locks the hall gate. Go back inside, beg him (Charisma helps), or sneak over the back fence with a timing challenge; getting caught costs discipline and goes to the SDC. Security patrols catch people outside within a few minutes of campus time.
+- **Weekly awards:** every Monday the top student (most XP that week), the richest and the neatest (cleanest body and clothes on average) win ₦10,000, ₦5,000 and ₦7,000 in their DU Wallet, the whole campus is told and the award shows on their profile. Standings are live in Streak → Weekly awards.
+- **Photography and tech:** a new Photography skill (classes at the ICT Centre, photo walks, the Photo button, photoshoots with friends, paid portrait gigs at the Gate Shops), software and ethical hacking classes, and a daily Capture the Flag hacking challenge for ₦3,000. New daily and weekly challenges for all of them.
+- **More together:** besides football, basketball, dancing, gisting and studying you can play Whot (one of you wins), do a photoshoot, cook together and pray together. Together activities take 10 to 15 seconds.
+- **Profiles:** tap any student to see their background (Pastor's Kid, Scholarship Scholar…), level, streak, achievements, best skills, awards and when they joined.
+- **Chats like Lagos Life:** search, All / Unread / Online filters, unread badges, day separators, a "New messages" line, a + tray (send money, invite over, trade, profile) and a ⋯ menu (mute, clear chat, report, block).
+- **A cleaner screen:** a Continue card when you come back, a compact place card on phones (tap for everything), and Clean screen to hide the extras.
+- **Background sounds:** birds and breeze by day, crickets, frogs and a distant generator at night, chatter in busy places and the ceiling fan in your room. Turn them off in Me → Settings.
 - **Online:** accounts, cloud saves, live players in every scene, roommates in the same room, campus chat with speech bubbles, waves and dances, friends, private messages between friends, and dating for players aged 18 and over (both must be adults, friends first, and both must say yes). Block and report on every profile.
 
 ## Run it on your computer
@@ -84,13 +92,15 @@ Open `https://du-life.vercel.app/admin.html` and enter the `ADMIN_KEY` from Rend
 - **delete an account** for good (type the username to confirm): its friendships, messages, posts, likes, transfers and candidacies go with it; reports about it are kept
 - **send a player to the SDC** with a reason; they must attend a hearing in the game
 - give a player a **recovery code** if they lost theirs (check who they are first)
+- open a player's **Details**: age, hall and room, DU Wallet, last seen, where they are now, background, level, XP this week, cash, CGPA, attendance, discipline, offences, needs, skills, friends, reports and awards; **give money or fine** them (DU Wallet), or **disconnect** them
+- in the **Campus** tab: send an **announcement** (pops up for everyone online, goes on Buzz, and is shown to anyone who logs in during the next 3 days); call an **emergency assembly** (everyone online must reach the Auditorium within 1 to 15 minutes; whoever does not is summoned to the SDC, loses discipline and can be fined); and see the **weekly award** standings or announce the winners early
 - run **elections**: see live vote counts, end an election early and count it, cancel a result (the winner loses the title), or disqualify and reinstate candidates
 
 The key is sent in a header, never in the link, and stays only in that browser tab. Eight wrong keys in 15 minutes locks the page for that network for 15 minutes. To change the key, edit `ADMIN_KEY` on Render; the old one stops working after the redeploy.
 
 ## Tests
 
-`npm test` starts a private copy of the server and runs 269 automated checks against the API and the live connection:
+`npm test` starts a private copy of the server and runs 304 automated checks against the API and the live connection:
 
 - **Positive tests** check that valid actions work: signing up, logging in, saving, friends, messages, dating between adults, transfers, Buzz, the admin tools, deleting accounts, SDC summons, elections, and playing together over the live connection, recovery codes, room invites, trades and stealing.
 - **Negative tests** check that bad or harmful input is refused cleanly without crashing the server: wrong passwords, ids like "abc", minors and dating, money to non-friends, someone else's room, junk WebSocket messages, guessing the admin key, double voting, voting in another department's election, running without the skills, inviting players who are far away, wrong or reused recovery codes, entering a room without an invite, trading with strangers or with money you do not have, accepting someone else's offer, stealing from someone who is not in the room.

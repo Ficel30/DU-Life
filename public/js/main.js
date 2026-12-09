@@ -6,6 +6,7 @@ import { buildInterior } from './interiors.js';
 import { createAvatar } from './avatar.js';
 import { createSim, freshState, STARTS, PALS, naira, DAYS, SEMS, clock, cls, clamp, SKILLS, lvl, DCH, WCH, INV, ACH } from './sim.js';
 import { RoomEnvironment } from '../vendor/RoomEnvironment.js';
+import { createAmbience } from './ambience.js';
 import { createNet } from './net.js';
 import { createPad } from './pad.js';
 import { match } from './matches.js';
@@ -73,7 +74,9 @@ let miniP = null, miniBase = null;
 
 /* ================= UI helpers ================= */
 /* ---- little sounds (made in the browser, no files): a pop for gains, coins for money, a fanfare for levels ---- */
-let actx = null, sfxOn = true; try { sfxOn = localStorage.getItem('dulife_sfx') !== '0'; } catch { }
+let actx = null, sfxOn = true, ambOn = true; try { sfxOn = localStorage.getItem('dulife_sfx') !== '0'; ambOn = localStorage.getItem('dulife_amb') !== '0'; } catch { }
+const amb = createAmbience(() => { try { actx = actx || new (window.AudioContext || window.webkitAudioContext)(); } catch { return null; } return actx; });
+document.addEventListener('visibilitychange', () => { if (playing) amb.enable(!document.hidden && ambOn); });
 function sfx(kind) {
   if (!sfxOn) return; try { actx = actx || new (window.AudioContext || window.webkitAudioContext)(); } catch { return; } if (actx.state === 'suspended') actx.resume();
   const N = { pop: [[660, 0.05]], coin: [[988, 0.06], [1319, 0.1]], level: [[523, 0.1], [659, 0.1], [784, 0.1], [1047, 0.22]], done: [[784, 0.08], [1047, 0.16]], warn: [[440, 0.12], [330, 0.16]], bad: [[220, 0.18]] }[kind] || [[600, 0.05]];
@@ -233,8 +236,19 @@ async function enterDoor(d) {
 async function exitInterior() {
   if (busy && !tog) { stopAct = true; queued = null; for (let i = 0; i < 30 && busy; i++) await new Promise(r => setTimeout(r, 50)); if (busy) return; } // leaving cancels what you were doing
   if (sceneId.startsWith('room:')) { const hall = sceneId.split(':')[1]; return goScene('lobby:' + hall, { at: { x: 5.4, z: -3.8, ry: 0 } }); }
+  if (sceneId.startsWith('lobby:') && (S.hour >= 22 || S.hour < 5) && !assemblyNow() && !(await gateCheck())) return;
   const id = curBld?.id; const d = campus.doors.find(x => x.id === id);
   return goScene('campus', { door: d });
+}
+// after curfew the porter locks the hall gate: go back in, beg him, or sneak over the back fence
+function gateCheck() {
+  return new Promise(res => {
+    const ch = Math.min(0.6, 0.15 + (S.charm || 0) / 200);
+    modal({ k: 'Curfew', t: 'The gate is locked', x: `It is ${clock12(S.hour)}. Curfew is 10pm to 5am and the porter will not open the gate until morning. Security patrols the campus all night.`, ch: [
+      { l: 'Go back inside', f: () => res(false) },
+      { l: `Beg the porter (${Math.round(ch * 100)}% chance)`, f: () => { const ok = Math.random() < ch; sim.gate('beg', ok); refresh(); if (ok) { toast('He opened the gate. Be quick.', 'warn'); res(true); } else { toast('"Go and sleep!" The porter refused.', 'bad'); res(false); } } },
+      { l: 'Sneak over the back fence', cls: 'red', f: () => { setTimeout(async () => { const sc = await grabGame('Climb the back fence', 'The porter is walking his round. Move when he is facing away.'); if (sc == null) return res(false); const ok = Math.random() < 0.15 + 0.7 * sc; sim.gate('sneak', ok); refresh(); save(true); if (ok) { toast('You made it over the fence. Watch out for security.', 'warn'); res(true); } else { modal({ k: 'Caught', t: 'Busted!', x: 'The porter caught you on the fence. It goes to the SDC. Discipline −8.' }); res(false); } }, 50); } }] });
+  });
 }
 function myBedSpot() {
   const mates = [{ id: acct.id }, ...(social?.roommates || [])].sort((a, b) => (a.id || 0) - (b.id || 0));
@@ -344,6 +358,7 @@ async function runAction(a) {
   curAct = a;
   const why = sim.reqOf(a); if (why) { toast(why); return; }
   if (a.order) { orderMenu(a); return; }
+  if (a.game === 'ctf') { let tot = 0; for (let r = 1; r <= 3; r++) { const sc = await grabGame(`Firewall ${r} of 3`, r === 1 ? 'Stop the scanner inside the green window to slip past the firewall.' : r === 2 ? 'Faster now. The admin is watching the logs.' : 'Last one. The window is tiny.'); if (sc == null) return; tot += sc; } const r = sim.hack(tot / 3); sfx(r.ok ? 'level' : 'bad'); (r.ok ? toast : t => modal({ k: 'Hacking challenge', t: 'Access denied', x: t }))(r.msg, r.ok ? 'good' : 'bad'); refresh(); save(true); return; }
   if (a.game) { const sc = await grabGame(a.game === 'shop' ? 'Eyes on the cameras…' : 'Tobi is distracted…', a.game === 'shop' ? 'The security guard is pacing. Pick your moment.' : 'He is on his phone. Grab a spoonful at the right moment.'); if (sc == null) return; const r = sim.npcSteal(a.game, sc); sfx(r.ok ? 'coin' : 'bad'); (r.ok ? toast : t => modal({ k: 'Caught', t: 'Busted!', x: t }))(r.msg, r.ok ? 'good' : 'bad'); refresh(); save(true); return; }
   busy = true;
   try {
@@ -401,7 +416,7 @@ function refresh() {
   updateTop(); 
   updateNeeds();
   $('#figs').innerHTML = `<div><span>Money</span><b>${naira(S.money)}</b></div><div><span>CGPA</span><b>${sim.cg()}</b></div><div class="${S.disc < 50 ? 'warn' : ''}"><span>${innerWidth < 560 ? 'Disc.' : 'Discipline'}</span><b>${Math.round(S.disc)}</b></div>`;
-  const h = sim.hint(); const hb = $('#hint'); hb.hidden = !h; hb.textContent = h;
+  const h = sim.hint(); const hb = $('#hint'); hb.hidden = !h; hb.textContent = h; document.body.classList.toggle('hinton', !!h);
   renderPlace(); renderPrompt();
 }
 // The five need bars and the clock. While an action runs they move smoothly from the old values to the new ones.
@@ -420,11 +435,21 @@ function updateTop() {
   updateCta();
 }
 // the big green button: one tap to go where you should be next
+const refreshWallet = () => { if (!offline) net.api('wallet').then(r => pad.setWallet?.(r.balance), () => { }); };
+const seenAnn = id => { try { const v = +localStorage.getItem('dulife_ann') || 0; if (id > v) localStorage.setItem('dulife_ann', id); } catch { } };
+// on login: show announcements you missed, and join an assembly that is still on
+async function catchUp() {
+  try { const r = await net.api('announce'); let v = 0; try { v = +localStorage.getItem('dulife_ann') || 0; } catch { } const fresh = r.list.filter(a => a.id > v);
+    if (fresh.length) { const last = fresh[fresh.length - 1]; seenAnn(last.id); modal({ k: '📢 Announcements', t: fresh.length > 1 ? `${fresh.length} announcements while you were away` : 'From the DU Admin', h: fresh.map(a => `<p style="white-space:pre-line;border-left:3px solid var(--y);padding-left:10px">${esc(a.text)}<br><small style="color:#777">${new Date(a.ts).toLocaleString('en-NG', { weekday: 'short', hour: 'numeric', minute: '2-digit' })}</small></p>`).join('') }); }
+  } catch { }
+  try { const r = await net.api('assembly'); if (r.on && !r.on.here) net.emit('notice', { kind: 'assembly', text: r.on.text, left: r.on.left, fine: r.on.fine }); } catch { }
+}
+let assemblyOn = null; const assemblyNow = () => assemblyOn && performance.now() < assemblyOn.ends;
 function updateCta() {
-  const b = $('#cta'); if (!b) return; const t = sim.target(); let d = null, l = '';
+  const b = $('#cta'); if (!b) return; const t = assemblyNow() ? { id: 'auditorium', assembly: 1 } : sim.target(); let d = null, l = '';
   if (t?.lecture) { d = campus.doors.find(x => x.fac === sim.fac); l = '🎓 Go to class'; }
   else if (t?.hall) { d = campus.doors.find(x => x.hall === acct.hall); l = '🏠 Go home'; }
-  else if (t?.id) { d = campus.doors.find(x => x.id === t.id); l = { auditorium: '⛪ Go to chapel', dome: '🍚 Go and eat', clinic: '🏥 Health Centre', ict: '💻 Go to ICT' }[t.id] || '➡️ Go'; }
+  else if (t?.id) { d = campus.doors.find(x => x.id === t.id); l = t.assembly ? '📢 Go to the assembly' : { auditorium: '⛪ Go to chapel', dome: '🍚 Go and eat', clinic: '🏥 Health Centre', ict: '💻 Go to ICT' }[t.id] || '➡️ Go'; }
   const here = d && (curBld?.id === d.id || (t?.hall && (sceneId.startsWith('lobby:' + acct.hall) || sceneId.startsWith('room:' + acct.hall))));
   const show = !!d && !here && !busy && playing && $('#sheet').hidden;
   b.hidden = !show; if (show) { b.textContent = l; b._d = d; }
@@ -457,7 +482,7 @@ const metaOf = a => `${a.fill ? `<span>⏳ ${a.fill.to ? 'Until full' : 'Until d
 const FXL = { relief: 'Relief', food: 'Food', energy: 'Energy', vibes: 'Vibes', spirit: 'Spirit', hygiene: 'Hygiene', clothes: 'Clean clothes', know: 'Knowledge', rep: 'Rep', disc: 'Discipline', money: '₦', dance: 'Dancing', charm: 'Charisma', sport: 'Sports', lead: 'Leadership', code: 'Tech', hustle: 'Hustle' };
 const fxOf = a => { const e = { ...(a.e || {}), ...(a.fill ? { [a.fill.k === 'bladder' ? 'relief' : a.fill.k]: 50 } : {}) }; const xs = Object.entries(e).filter(([k, v]) => FXL[k] && Math.abs(v) >= 1 && k !== 'money').sort((x, y) => y[1] - x[1]).slice(0, 4).map(([k, v]) => `<i class="${v < 0 ? 'm' : ''}">${v > 0 ? '+' : '−'}${FXL[k]}</i>`); if (!a.cost && !a.order) xs.unshift('<i class="f">Free</i>'); return xs.length ? `<span class="fx">${xs.join('')}</span>` : ''; };
 const actRow = (a, i, why) => `<button class="act${a.hot && !why ? ' hot' : ''}${why ? ' off' : ''}" type="button" data-a="${i}"${why ? ' aria-disabled="true"' : ''}><span class="ai">${iconOf(a)}</span><span class="at"><b>${esc(a.l)}</b><small>${esc(why || a.tag || '')}</small>${why ? '' : fxOf(a)}</span><span class="tm">${metaOf(a)}</span></button>`;
-let moreOpen = false, placeKey = '', placeDown = false, placeLate = false;
+let moreOpen = false, placeKey = '', placeDown = false, placeLate = false, placeFold = innerWidth <= 860;
 function renderPlace() {
   const el = $('#place');
   const loc = S.loc; const acts = loc && loc !== 'campus' ? sim.ACTS[loc]() : [];
@@ -469,20 +494,28 @@ function renderPlace() {
   const on = [], off = []; acts.forEach((a, i) => { const why = sim.reqOf(a); (why ? off : on).push([a, i, why]); });
   let body = '';
   const hot = on.filter(([a]) => a.hot);
+  if (placeFold && innerWidth <= 860) { // compact card: the best two things, the rest one tap away
+    const top = [...hot, ...on.filter(([a]) => !a.hot)].slice(0, 2);
+    body = top.length ? top.map(([a, i]) => actRow(a, i)).join('') : '<p class="none">Nothing you can do here right now.</p>';
+    body += `<button class="more" type="button" id="bFold" aria-expanded="false">All ${acts.length} things to do here ⌄</button>`;
+  } else {
   if (hot.length) body += '<h3 class="grp">Suggested now</h3>' + hot.map(([a, i]) => actRow(a, i)).join('');
   const groups = new Map(); for (const x of on) { if (x[0].hot) continue; const g = x[0].g || 'Things to do'; if (!groups.has(g)) groups.set(g, []); groups.get(g).push(x); }
   for (const [g, xs] of groups) body += `<h3 class="grp">${esc(g)}</h3>` + xs.map(([a, i]) => actRow(a, i)).join('');
   if (!on.length) body += '<p class="none">Nothing you can do here right now.</p>';
   if (off.length) body += `<button class="more" type="button" id="bMore" aria-expanded="${moreOpen}">${moreOpen ? 'Hide' : 'Show'} what is not available now (${off.length})</button>` + (moreOpen ? off.map(([a, i, why]) => actRow(a, i, why)).join('') : '');
+  if (innerWidth <= 860) body += '<button class="more" type="button" id="bFold" aria-expanded="true">Show less ⌃</button>';
+  }
   const html = `<div class="ph"><span class="pi">${PICON[loc] || '📍'}</span><div><h2>${esc(title)}</h2><p>${esc(desc)}</p></div>${inter ? '<button class="x" type="button" id="bLeave" title="Leave" aria-label="Leave">✕</button>' : ''}</div><div class="acts">${body}</div>`;
   el.hidden = false; if (el._html === html) return;
   if (placeDown) { placeLate = true; return; } // finish the tap first, redraw right after
   const sc = el.querySelector('.acts')?.scrollTop || 0; el.innerHTML = html; el._html = html; const ac = el.querySelector('.acts'); if (ac) ac.scrollTop = sc;
+  requestAnimationFrame(() => document.body.style.setProperty('--ph', (el.hidden ? 0 : el.offsetHeight) + 'px'));
 }
 $('#place').addEventListener('pointerdown', () => { placeDown = true; });
 addEventListener('pointerup', () => { if (!placeDown) return; placeDown = false; if (placeLate) { placeLate = false; setTimeout(() => { if (S && sim) renderPlace(); }, 0); } });
 addEventListener('pointercancel', () => { placeDown = false; });
-$('#place').addEventListener('click', e => { if (e.target.closest('#bMore')) { moreOpen = !moreOpen; renderPlace(); return; } const b = e.target.closest('[data-a]'); if (b) runAction($('#place')._acts[+b.dataset.a]); if (e.target.closest('#bLeave')) exitInterior(); });
+$('#place').addEventListener('click', e => { if (e.target.closest('#bFold')) { placeFold = !placeFold; renderPlace(); return; } if (e.target.closest('#bMore')) { moreOpen = !moreOpen; renderPlace(); return; } const b = e.target.closest('[data-a]'); if (b) runAction($('#place')._acts[+b.dataset.a]); if (e.target.closest('#bLeave')) exitInterior(); });
 let promptFor = null;
 function renderPrompt() {
   const el = $('#prompt'); let h = '';
@@ -765,7 +798,8 @@ function meTab(tab) {
       <button class="bigbtn" type="button" data-go="portal" style="background:linear-gradient(180deg,#a57bff,#5b34c9);box-shadow:0 4px 0 #3f2296">Open the Student Portal</button>`; }
   if (tab === 'settings') return `<div class="menu2">
     <button type="button" data-s="hd">✨ <span>HD graphics: ${quality === 'high' ? 'On' : 'Off'}<small>Sharper, lighting and shadows. Turn off if it lags.</small></span></button>
-    <button type="button" data-s="sfx">🔊 <span>Sound effects: ${sfxOn ? 'On' : 'Off'}</span></button></div>
+    <button type="button" data-s="sfx">🔊 <span>Sound effects: ${sfxOn ? 'On' : 'Off'}</span></button>
+    <button type="button" data-s="amb">🌿 <span>Background sounds: ${ambOn ? 'On' : 'Off'}<small>Birds, crickets, chatter, the hall fan</small></span></button></div>
     <p class="warnnote">VIEW</p><div class="views">${['above', 'inside', 'eyes'].map(v => `<button type="button" data-v="${v}" aria-pressed="${camView === v}">${{ above: '🏠 Above', inside: '👤 Inside', eyes: '👁 Eyes' }[v]}</button>`).join('')}</div>
     <div class="menu2">${offline ? '' : '<button type="button" data-s="rc">🔑 <span>New recovery code<small>For when you forget your password</small></span></button>'}<button type="button" data-s="how">📖 <span>How to play</span></button><button type="button" data-s="inst">📲 <span>Install DU Life</span></button><button type="button" data-s="out" style="color:#b3261e">🚪 <span>${offline ? 'Start a new life' : 'Log out'}</span></button></div>`;
   return '';
@@ -778,6 +812,7 @@ function wireMe(b, tab) {
   b.querySelectorAll('[data-s]').forEach(x => x.onclick = () => { const k = x.dataset.s;
     if (k === 'hd') { quality = quality === 'high' ? 'fast' : 'high'; try { localStorage.setItem(QKEY, quality); } catch { } applyQuality(); meSheet('settings'); }
     else if (k === 'sfx') { sfxOn = !sfxOn; try { localStorage.setItem('dulife_sfx', sfxOn ? '1' : '0'); } catch { } meSheet('settings'); }
+    else if (k === 'amb') { ambOn = !ambOn; try { localStorage.setItem('dulife_amb', ambOn ? '1' : '0'); } catch { } amb.enable(ambOn); meSheet('settings'); }
     else { closeSheet(); ({ rc: newRecovery, how: () => modal({ k: 'Guide', t: 'How to play', h: HOW }), inst: install, out: logout })[k](); } });
 }
 async function showOffersList() {
@@ -797,11 +832,21 @@ function streakSheet() {
     <div class="card" style="display:flex;gap:14px;align-items:center"><div class="ring" style="--p:${pct}%"><small>LEVEL</small><b>${L}</b></div><div style="flex:1"><h4>${S.xp - xpFor(L)} / ${xpFor(L + 1) - xpFor(L)} XP</h4><div class="bar" style="height:9px;border-radius:9px;background:#e1e5de;overflow:hidden"><i style="display:block;height:100%;width:${pct}%;background:linear-gradient(90deg,#c9a6ff,#7b4fd6)"></i></div><p>Every new level pays ${naira((L + 1) * 500)}. Level 3 unlocks the free spin.</p></div></div>
     <div class="card"><h4>🔥 ${n}-day streak</h4><p>Checked in today ✓ · Tomorrow: +${naira(500 * Math.min(7, n + 1))}</p><div class="days7">${Array.from({ length: 7 }, (_, i) => `<i class="${i < ((n - 1) % 7) + 1 ? 'on' : ''}"></i>`).join('')}</div><div class="miles">${[7, 30, 100, 365].map(m => `<div class="${n >= m ? 'on' : ''}">🏅<br>${m} days</div>`).join('')}</div></div>
     <div class="tiles"><button class="tile${chestOk ? '' : ' off'}" type="button" id="stChest"><span>🎁</span>Daily chest<small>${chestOk ? 'Open now!' : 'In ' + left(nextDay)}</small></button><button class="tile${spinOk ? '' : ' off'}" type="button" id="stSpin"><span>${L >= 3 ? '🎡' : '🔒'}</span>Free spin<small>${L < 3 ? 'Opens at level 3' : spinOk ? 'Spin now!' : 'In ' + left((S.spinAt || 0) - hooks.now())}</small></button>
-    <button class="tile" type="button" id="stGoals"><span>🎯</span>Challenges<small>Daily and weekly</small></button><button class="tile" type="button" id="stTop"><span>🏆</span>Top students<small>Campus leaderboard</small></button></div>`, b => {
+    <button class="tile" type="button" id="stGoals"><span>🎯</span>Challenges<small>Daily and weekly</small></button><button class="tile" type="button" id="stTop"><span>🏆</span>Weekly awards<small>Top student, richest, neatest</small></button></div>`, b => {
     b.querySelector('#stChest').onclick = () => { const r = sim.chest(isoDay()); if (!r) { toast('Come back tomorrow for another chest.'); return; } sfx('coin'); save(true); refresh(); modal({ k: 'Daily chest', t: r.money ? `+${naira(r.money)}` : r.xp ? `+${r.xp} XP` : `2 × ${r.name}`, x: r.item ? 'Added to your locker.' : 'Nice one. See you tomorrow.' }); streakSheet(); };
     b.querySelector('#stSpin').onclick = () => { if (!sim.spinReady()) { toast(plevel(S.xp) < 3 ? 'Reach level 3 to unlock the free spin.' : 'The wheel needs to rest. Come back later.'); return; } spinSheet(); };
-    b.querySelector('#stGoals').onclick = () => meSheet('goals'); b.querySelector('#stTop').onclick = () => { closeSheet(); pad.open('me'); };
+    b.querySelector('#stGoals').onclick = () => meSheet('goals'); b.querySelector('#stTop').onclick = () => awardsSheet();
   });
+}
+async function awardsSheet() {
+  if (offline) { toast('Weekly awards need the online server.'); return; }
+  let r; try { r = await net.api('awards'); } catch (e) { toast(e.message, 'bad'); return; }
+  const left = Math.max(0, r.ends - Date.now()), dd = Math.floor(left / 864e5), hh = Math.floor(left % 864e5 / 3600e3);
+  const col = (t, ic, l, f, prize) => `<div class="card"><h4>${ic} ${t} <small style="color:#2e8a47">₦${prize.toLocaleString()}</small></h4>${l.length ? l.map((x, i) => `<div class="feel"><span>${['🥇', '🥈', '🥉', '4', '5'][i]}</span><div><b>${esc(x.name)}${x.id === acct.id ? ' (you)' : ''}</b></div><em class="p">${f(x.v)}</em></div>`).join('') : '<p class="warnnote">Nobody yet. It could be you.</p>'}</div>`;
+  const last = r.last?.won?.length ? `<p class="warnnote">LAST WINNERS</p><div class="chips">${r.last.won.map(w => `<span class="gold">${{ top: '🏆', rich: '💰', neat: '✨' }[w.k]} ${esc(w.name)}</span>`).join('')}</div>` : '';
+  openSheet(`<div class="shh"><div><b>Weekly awards</b><small>Winners announced Monday · ${dd}d ${hh}h left</small></div><button class="x" data-shx type="button" aria-label="Close">✕</button></div>
+    ${col('Top student', '🏆', r.top, v => `+${v} XP`, r.prize.top)}${col('Richest student', '💰', r.rich, v => naira(v), r.prize.rich)}${col('Neatest student', '✨', r.neat, v => `${v}% neat`, r.prize.neat)}
+    <p class="warnnote">Top student = most XP earned this week. Neatest = cleanest body and clothes on average. Prizes go to your DU Wallet and the whole campus hears about it.</p>${last}`);
 }
 function spinSheet() {
   openSheet(`<div class="shh"><div><b>Free spin</b><small>Every 4 hours from level 3</small></div><button class="x" data-shx type="button" aria-label="Close">✕</button></div><div class="wptr">▼</div><div class="wheel" id="wh">${sim.SPIN.map((p, i) => `<span style="transform:rotate(${i * 45 + 22.5 - 90}deg) translate(48px,-6px)">${esc(p.t)}</span>`).join('')}</div><button class="bigbtn" type="button" id="whGo">Spin!</button>`, b => {
@@ -814,7 +859,7 @@ function setView(v) { camView = v; try { localStorage.setItem('dulife_view', v);
 function cycleView() { setView({ inside: 'above', above: 'eyes', eyes: 'inside' }[camView]); toast({ above: 'View: from above', inside: 'View: behind you', eyes: 'View: through your eyes' }[camView]); }
 function applyView() { const lab = $('#viewL'); if (lab) lab.textContent = { above: 'Above', inside: 'Inside', eyes: 'Eyes' }[camView];
   if (camView === 'above') { cam.tPitch = 1.18; cam.tDist = inter ? 21 : 32; } else if (camView === 'eyes') { cam.tPitch = 0.14; cam.tDist = 3.4; } else { cam.tPitch = inter ? 0.82 : 0.5; cam.tDist = inter ? (sceneId.startsWith('room:') ? 12 : 11.5) : 13; } }
-function takePhoto() { try { renderer.render(scene, camera); canvas.toBlob(b => { if (!b) return; const a = document.createElement('a'); a.href = URL.createObjectURL(b); a.download = `DU-Life-${new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-')}.png`; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 4000); }, 'image/png'); sfx('pop'); toast('Photo saved to your downloads.', 'good'); } catch { toast('Could not take a photo here.', 'bad'); } }
+function takePhoto() { try { renderer.render(scene, camera); canvas.toBlob(b => { if (!b) return; const a = document.createElement('a'); a.href = URL.createObjectURL(b); a.download = `DU-Life-${new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-')}.png`; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 4000); }, 'image/png'); sfx('pop'); toast(sim.photoTaken() ? 'Photo saved to your downloads. +Photography' : 'Photo saved to your downloads.', 'good'); refresh(); } catch { toast('Could not take a photo here.', 'bad'); } }
 // ---- daily gem hunt: 12 gems hidden on campus, the same for everyone today
 let gems = [], gemKey = '';
 function setupGems() {
@@ -830,7 +875,7 @@ function updateGems(dt, now) {
 }
 function collectGem(g) {
   g.m.visible = false; if (S.gems.got.includes(g.i)) return; S.gems.got.push(g.i); const n = S.gems.got.length, prize = n === 12 ? 3000 : n % 4 === 0 ? 1000 : 200;
-  S.money += prize; sim.txLog('Gem hunt', prize); sim.gainXP(10); sfx('coin'); toast(`💎 Gem ${n}/12 found! +${naira(prize)}`, 'good');
+  S.money += prize; sim.txLog('Gem hunt', prize); sim.gainXP(10); sim.track('gem'); sfx('coin'); toast(`💎 Gem ${n}/12 found! +${naira(prize)}`, 'good');
   if (!offline) net.api('gems/found', {}).then(r => { gemFound = r.found; updateTop(); }, () => { }); refresh(); save();
 }
 function gemHint() {
@@ -852,17 +897,13 @@ function bigMap() {
       for (const z of ZONES) { const [x, y] = P(z.x, z.z); const w = g.measureText(z.n).width + 12; g.fillStyle = 'rgba(255,194,46,.95)'; g.fillRect(x - w / 2, y - 10, w, 20); g.fillStyle = '#1d1a16'; g.fillText(z.n, x, y + 5); }
       if (sceneId === 'campus') { const [x, y] = P(playerPos.x, playerPos.z); g.fillStyle = '#ffc22e'; g.beginPath(); g.arc(x, y, 8, 0, 7); g.fill(); g.strokeStyle = '#1d1a16'; g.lineWidth = 3; g.stroke(); }
       $('#mcard').querySelectorAll('[data-w]').forEach(b => b.onclick = () => { const d = places[+b.dataset.w]; mq.shift(); $('#modal').hidden = true; showM(); goTowards(d); });
-      $('#mcard').querySelectorAll('[data-k]').forEach(b => b.onclick = async () => { const d = places[+b.dataset.k]; mq.shift(); $('#modal').hidden = true; showM(); if (S.money < 200) { toast('Not enough money for a keke.'); return; } S.money -= 200; sim.passTime(0.15); if (sceneId !== 'campus') await goScene('campus', { door: d }); else { await fade(true); playerPos.set(d.x, 0, d.z); const zz = d.zone && ZONES.find(z => z.id === d.id);
-      // face the middle of the things you can use there (pitch, track, stands...) so their bubbles are all in view
-      let fx = zz?.x, fz = zz?.z; if (zz) { const pts = Object.values(ZSPOTS).map(q => q.chipAt || q).filter(q => Math.abs(q.x - zz.x) < zz.w / 2 + 8 && Math.abs(q.z - zz.z) < zz.d / 2 + 8); if (pts.length) { fx = pts.reduce((a, q) => a + q.x, 0) / pts.length; fz = pts.reduce((a, q) => a + q.z, 0) / pts.length; } }
-      playerRy = zz ? Math.atan2(fx - d.x, fz - d.z) : d.ry ?? 0; cam.yaw = cam.tYaw = playerRy + Math.PI; if (zz) { cam.pitch = cam.tPitch = 0.26; cam.dist = cam.tDist = 15; } await fade(false); } toast(`Keke dropped you at ${d.n}. −₦200`); refresh(); save(); });
     } });
 }
-$('#bMap').onclick = () => playing && bigMap(); $('#progX').onclick = () => { stopAct = true; queued = null; }; $('#bView').onclick = () => playing && cycleView(); $('#bPhoto').onclick = () => playing && takePhoto(); $('#bMe').onclick = () => playing && meSheet(); $('#lvChip').onclick = () => playing && streakSheet(); $('#gemChip').onclick = () => playing && gemHint(); $('#cta').onclick = () => { const d = $('#cta')._d; if (d) goTowards(d); }; $('#mini').onclick = () => playing && bigMap(); $('#bMenu').onclick = () => playing && menu();
+$('#bMap').onclick = () => playing && bigMap(); $('#bClean').onclick = () => { const on = !document.body.classList.contains('clean'); document.body.classList.toggle('clean', on); $('#bClean').textContent = on ? '⌄ Show everything' : '⌃ Clean screen'; $('#bClean').setAttribute('aria-pressed', on); try { localStorage.setItem('dulife_clean', on ? '1' : ''); } catch { } }; try { if (localStorage.getItem('dulife_clean')) $('#bClean').click(); } catch { } $('#progX').onclick = () => { stopAct = true; queued = null; }; $('#bView').onclick = () => playing && cycleView(); $('#bPhoto').onclick = () => playing && takePhoto(); $('#bMe').onclick = () => playing && meSheet(); $('#lvChip').onclick = () => playing && streakSheet(); $('#gemChip').onclick = () => playing && gemHint(); $('#cta').onclick = () => { const d = $('#cta')._d; if (d) goTowards(d); }; $('#mini').onclick = () => playing && bigMap(); $('#bMenu').onclick = () => playing && menu();
 // Walk (or jog, for long trips) to a place; from inside a building you step outside first.
 async function goTowards(d) {
   if (busy) { toast('Finish what you are doing first.'); return; }
-  if (sceneId !== 'campus') { if (sceneId.startsWith('room:')) await goScene('lobby:' + sceneId.split(':')[1], { at: { x: 5.4, z: -3.8, ry: 0 } }); await exitInterior(); }
+  if (sceneId !== 'campus') { if (sceneId.startsWith('room:')) await goScene('lobby:' + sceneId.split(':')[1], { at: { x: 5.4, z: -3.8, ry: 0 } }); await exitInterior(); if (sceneId !== 'campus') return; }
   path = route([playerPos.x, playerPos.z], [d.x, d.z]); const far = Math.hypot(d.x - playerPos.x, d.z - playerPos.z) > 40;
   path.run = far; toast(`${far ? 'Jogging' : 'Walking'} to ${d.n}`);
 }
@@ -888,7 +929,7 @@ async function profile(id) {
   const B = []; // [label, key, cls]
   if (!fr) B.push(['Add friend', 'add']); else if (fr.status === 'pending' && !fr.mine) B.push(['Accept friend request', 'add']); else if (fr.status === 'pending') B.push(['Friend request sent', 'none']);
   const acts = [];
-  if (near && !tog) { if (sceneId === 'campus' && (S.loc === 'sports' || S.loc === 'court')) acts.push([S.loc === 'court' ? '🏀 Play basketball' : '⚽ Play football', 'ball']); acts.push(['💃 Dance', 'dance'], ['💬 Gist', 'gist']); if (sceneId.startsWith('room:') || sceneId === 'b:library') acts.push(['📚 Study', 'study']); }
+  if (near && !tog) { if (sceneId === 'campus' && (S.loc === 'sports' || S.loc === 'court')) acts.push([S.loc === 'court' ? '🏀 Play basketball' : '⚽ Play football', 'ball']); acts.push(['💃 Dance', 'dance'], ['💬 Gist', 'gist'], ['🃏 Play Whot', 'whot']); if (sceneId === 'campus') acts.push(['📸 Photoshoot', 'photo']); if (sceneId.startsWith('room:') || sceneId.startsWith('lobby:')) acts.push(['🍳 Cook together', 'cook']); if (sceneId.startsWith('room:') || sceneId === 'b:auditorium') acts.push(['🙏 Pray together', 'pray']); if (sceneId.startsWith('room:') || sceneId === 'b:library') acts.push(['📚 Study', 'study']); }
   if (near && tog && tog.s.players.length < 4 && !tog.s.players.some(p => p.id === id)) acts.push([`Invite ${u.name} to join`, 'join']);
   const more = [];
   if (friend && mineG) more.push(['🚪 Invite to my room', 'room']);
@@ -898,7 +939,10 @@ async function profile(id) {
   openSheet(`<div class="shh">${avChip(u.look, u.name, r.online)}<div><b>${esc(u.name)}</b><small>Real player · ${esc(where)}</small></div><button class="x" data-shx type="button" aria-label="Close">✕</button></div>
     ${friend ? `<button class="bigbtn" type="button" data-k="msg">💬 Message ${esc(u.name)}</button>` : B.map(([l, k]) => `<button class="bigbtn" type="button" data-k="${k}"${k === 'none' ? ' disabled' : ''}>${esc(l)}</button>`).join('')}
     <div class="btn2"><button type="button" data-k="view">👤 View profile</button>${near ? '<button type="button" data-k="wave">👋 Wave</button>' : ''}</div>
-    <div class="card" id="pfV" hidden><h4>${u.title ? '★ ' + esc(u.title) : esc(u.name)}</h4><p>${u.level}L · ${esc(DEPTS[u.dept]?.n || '')}</p><p>${esc(hall ? hall.n : '')}${u.mate ? ' · Your roommate' : ''}${dt?.status === 'accepted' ? ' · ♥ Your partner' : friend ? ' · Friend' : ''}</p></div>
+    <div class="card pfc" id="pfV"><div class="pfh"><div class="ring sm" style="--p:${Math.min(100, (u.lvl || 1) * 4)}%"><small>LV</small><b>${u.lvl || 1}</b></div><div><h4>${u.title ? '★ ' + esc(u.title) : esc(u.name)}</h4><p>${u.level}L · ${esc(DEPTS[u.dept]?.n || '')}</p><p>${esc(hall ? hall.n : '')}${u.mate ? ' · Your roommate' : ''}${dt?.status === 'accepted' ? ' · ♥ Your partner' : friend ? ' · Friend' : ''}</p></div></div>
+      <div class="chips">${u.bg ? `<span>${{ "Pastor's Kid": '🙏', 'Scholarship Scholar': '🎓', 'Big Man Pikin': '💎', 'Average Joe': '🙂', 'Ibadan Hustler': '💼' }[u.bg] || '⭐'} ${esc(u.bg)}</span>` : ''}${u.streak ? `<span>🔥 ${u.streak}-day streak</span>` : ''}${u.ach ? `<span>🏅 ${u.ach} achievements</span>` : ''}${u.joined ? `<span>📅 Since ${new Date(u.joined).toLocaleDateString('en-NG', { month: 'short', year: 'numeric' })}</span>` : ''}</div>
+      ${u.skills?.length ? `<p class="warnnote" style="margin:8px 0 4px">BEST AT</p>${u.skills.map(k => `<div class="srow"><div class="t"><b>${esc(k.n)}</b><span>Level ${k.l}</span></div><div class="seg">${Array.from({ length: 10 }, (_, i) => `<i class="${i < k.l ? 'on' : ''}"></i>`).join('')}</div></div>`).join('')}` : ''}
+      ${u.awards?.length ? `<p class="warnnote" style="margin:8px 0 4px">AWARDS</p><div class="chips">${u.awards.map(a => `<span class="gold">${esc(a.t)}</span>`).join('')}</div>` : ''}</div>
     ${near ? `<div class="qp">${PHRASES.map((t, i) => `<button type="button" data-ph="${i}">${esc(t)}</button>`).join('')}</div><div class="say"><input id="sayT" maxlength="160" placeholder="Say something out loud…"><button type="button" data-k="say" aria-label="Say it">➤</button></div><p class="warnnote">Everyone near you sees it for a few seconds.</p>` : ''}
     ${acts.length ? `<p class="warnnote" style="margin-top:10px">DO SOMETHING TOGETHER</p><div class="qp">${acts.map(([l, k]) => `<button class="w" type="button" data-t="${k}">${esc(l)}</button>`).join('')}</div>` : ''}
     ${more.length ? `<div class="menu2">${more.map(([l, k]) => `<button type="button" data-k="${k}"${k === 'none' ? ' disabled' : ''}>${esc(l)}</button>`).join('')}</div>` : ''}
@@ -909,7 +953,7 @@ async function profile(id) {
     b.querySelectorAll('[data-t]').forEach(x => x.onclick = () => { closeSheet(); inviteTo(id, x.dataset.t === 'join' ? tog.s.act : x.dataset.t); });
     const done = p => p.then(x => { toast(x.msg, x.msg && /♥|love/.test(x.msg) ? 'love' : 'good'); loadSocial(); }, e => toast(e.message, 'bad'));
     b.querySelectorAll('[data-k]').forEach(x => x.onclick = () => { const k = x.dataset.k;
-      if (k === 'view') { b.querySelector('#pfV').hidden = !b.querySelector('#pfV').hidden; return; }
+      if (k === 'view') { b.querySelector('#pfV').scrollIntoView({ behavior: 'smooth', block: 'start' }); return; }
       if (k === 'say') { const i = b.querySelector('#sayT'); say(i.value.trim()); i.value = ''; return; }
       if (k === 'wave') { emote('wave'); return; }
       if (k === 'none') return;
@@ -931,6 +975,9 @@ const pad = createPad({
   toggleQuality: () => { quality = quality === 'high' ? 'fast' : 'high'; try { localStorage.setItem(QKEY, quality); } catch { } applyQuality(); },
   match: k => match(k, S.day, S.hour, sim.epochDay()), track: k => { sim.track(k); save(); }, claim: id => { const e = sim.claim(id); if (!e) { sfx('coin'); save(true); } return e; }, sfxOn: () => sfxOn, toggleSfx: () => { sfxOn = !sfxOn; try { localStorage.setItem('dulife_sfx', sfxOn ? '1' : '0'); } catch { } }, saveNow: () => offline ? Promise.resolve() : net.api('state', { state: S }, 'PUT'),
   how: () => modal({ k: 'Guide', t: 'How to play', h: HOW }), logout: () => logout(), walletStipend: () => WALLET_STIPEND,
+  inviteRoom: (id, n) => inviteRoom(id, n), tradeWith: (id, n) => tradeWith(id, n), sameHallGender: id => { const f = social?.friends?.find(x => x.id === id); return !f || HALLS.find(h => h.id === f.hall)?.g === HALLS.find(h => h.id === acct.hall)?.g; },
+  report: (id, n) => modal({ t: `Report ${n}`, h: '<textarea id="rpT" maxlength="300" placeholder="What happened?"></textarea>', ch: [{ l: 'Send report', cls: 'red', f: () => net.api('report', { target: id, reason: document.querySelector('#rpT')?.value || '' }).then(() => toast('Report sent. Thank you.'), e => toast(e.message, 'bad')) }, { l: 'Cancel' }] }),
+  block: (id, n) => modal({ t: `Block ${n}?`, x: 'They will not be able to message you, see you or interact with you.', ch: [{ l: 'Block', cls: 'red', f: () => net.api('block', { target: id }).then(() => { toast(`${n} is blocked.`); removeRemote(id); loadSocial(); pad.open('msg'); }) }, { l: 'Cancel' }] }),
   goTo: id => {
     const d = id === 'hall' ? campus.doors.find(x => x.hall === acct.hall) : campus.doors.find(x => x.id === id);
     if (!d) return; goTowards(d);
@@ -1022,8 +1069,8 @@ net.on('partner', () => loadSocial());
 net.on('title', m => { const r = remotes.get(m.id); if (r) { r.d.title = m.title; r.av.setTag(...tagFor(r.d)); } if (m.id === acct?.id) acct.title = m.title; });
 net.on('sdc', m => { if (!sim) return; acct.sdc = m.reason; if (!S.sdc) { sim.summon(['Reported to the SDC: ' + m.reason], m.reason); refresh(); save(true); } });
 /* ---- doing things together with other players ---- */
-const TOGL = { ball: g => g === 'basketball' ? 'play basketball' : 'play football', dance: () => 'dance', gist: () => 'gist', study: () => 'study together' };
-const TOGN = { ball: g => g === 'basketball' ? 'Basketball' : 'Football', dance: () => 'Dancing', gist: () => 'Gisting', study: () => 'Study session' };
+const TOGL = { ball: g => g === 'basketball' ? 'play basketball' : 'play football', dance: () => 'dance', gist: () => 'gist', study: () => 'study together', photo: () => 'do a photoshoot', whot: () => 'play Whot (cards)', pray: () => 'pray together', cook: () => 'cook together' };
+const TOGN = { ball: g => g === 'basketball' ? 'Basketball' : 'Football', dance: () => 'Dancing', gist: () => 'Gisting', study: () => 'Study session', photo: () => 'Photoshoot', whot: () => 'Whot game', pray: () => 'Prayer', cook: () => 'Cooking' };
 let tog = null, invFrom = null, invT = 0;
 function inviteTo(id, act) { if (busy && !tog) { toast('Finish what you are doing first.'); return; } net.send({ t: 'inv', to: id, act, game: act === 'ball' ? (tog?.s.game || (S.loc === 'court' ? 'basketball' : 'football')) : '' }); }
 net.on('inv', m => {
@@ -1064,10 +1111,10 @@ function togUi() {
 function endTog(m) {
   if (!tog) return; const s = tog.s; tog = null; busy = false; actSpeed = 0; setAnim('idle'); $('#tog').hidden = true;
   const myT = s.players.find(p => p.id === acct.id)?.team ?? 0, sc = m.score || s.score;
-  const res = s.act !== 'ball' ? '' : sc[myT] > sc[1 - myT] ? 'win' : sc[myT] < sc[1 - myT] ? 'lose' : 'draw';
+  const res = s.act === 'whot' ? (m.winner === acct.id ? 'win' : 'lose') : s.act !== 'ball' ? '' : sc[myT] > sc[1 - myT] ? 'win' : sc[myT] < sc[1 - myT] ? 'lose' : 'draw';
   if (m.full) {
     const d = sim.together(s.act, res); pops(d); sim.award('team');
-    toast(s.act === 'ball' ? (res === 'win' ? `You won ${sc[myT]}–${sc[1 - myT]}!` : res === 'lose' ? `You lost ${sc[myT]}–${sc[1 - myT]}. Good game.` : `A ${sc[0]}–${sc[1]} draw.`) : `${TOGN[s.act](s.game)} done. Good times.`, res === 'lose' ? '' : 'good');
+    toast(s.act === 'ball' ? (res === 'win' ? `You won ${sc[myT]}–${sc[1 - myT]}!` : res === 'lose' ? `You lost ${sc[myT]}–${sc[1 - myT]}. Good game.` : `A ${sc[0]}–${sc[1]} draw.`) : s.act === 'whot' ? (res === 'win' ? 'You won the game of Whot! 🃏' : `${s.players.find(p => p.id === m.winner)?.name || 'Someone'} won the Whot game.`) : `${TOGN[s.act](s.game)} done. Good times.`, res === 'lose' ? '' : 'good');
   } else toast(`${TOGN[s.act](s.game)} ended early: ${m.why}.`);
   refresh(); save();
 }
@@ -1081,7 +1128,7 @@ function updateTog(dt) {
   } else {
     const a = Math.PI * 2 * i / n, tx = tog.cx + Math.sin(a) * 1.1, tz = tog.cz + Math.cos(a) * 1.1; playerPos.x += (tx - playerPos.x) * Math.min(1, dt * 3); playerPos.z += (tz - playerPos.z) * Math.min(1, dt * 3);
     playerRy = Math.atan2(tog.cx - playerPos.x, tog.cz - playerPos.z); actSpeed = 0;
-    const an = s.act === 'dance' ? 'dance' : s.act === 'study' ? 'study' : (Math.floor(t / 2.5) % 3 === 1 ? 'wave' : 'idle'); if (curAnim !== an) setAnim(an);
+    const an = s.act === 'dance' ? 'dance' : s.act === 'study' || s.act === 'whot' ? 'study' : s.act === 'cook' ? 'wash' : (Math.floor(t / 2.5) % 3 === 1 ? 'wave' : 'idle'); if (curAnim !== an) setAnim(an);
   }
   if (performance.now() - (tog.ui || 0) > 500) { tog.ui = performance.now(); togUi(); }
 }
@@ -1090,6 +1137,14 @@ net.on('post', () => pad.onPost());
 net.on('money', () => claimMoney());
 net.on('notice', m => {
   const n = m.from?.name;
+  if (m.kind === 'announce') { sfx('done'); seenAnn(m.id); modal({ k: '📢 Announcement', t: 'From the DU Admin', h: `<p style="white-space:pre-line">${esc(m.text)}</p>` }); return; }
+  if (m.kind === 'award') { sfx('level'); sim.feel('award', 'Campus Star', m.title, 20, 48); modal({ k: 'Weekly awards', t: m.title, x: `Congratulations! ₦${(+m.prize).toLocaleString()} has been added to your DU Wallet. Everyone on campus has been told.` }); refreshWallet(); refresh(); save(true); return; }
+  if (m.kind === 'adminMoney') { sfx(m.amount > 0 ? 'coin' : 'bad'); modal({ k: 'DU Wallet', t: m.amount > 0 ? `+₦${(+m.amount).toLocaleString()} from the admin` : `Fined ₦${Math.abs(m.amount).toLocaleString()}`, x: m.reason }); refreshWallet(); return; }
+  if (m.kind === 'assembly') { assemblyOn = { ends: performance.now() + m.left, text: m.text }; sfx('bad'); const aud = campus.doors.find(d => d.id === 'auditorium');
+    modal({ k: '📢 Emergency assembly', t: 'Come to the Auditorium now', x: `The DU admin has called everyone online to the Auditorium. You have ${Math.max(1, Math.round(m.left / 60000))} minute${m.left > 90000 ? 's' : ''}. Anyone who does not come will be summoned to the SDC${m.fine ? ` and fined ₦${(+m.fine).toLocaleString()}` : ''}.`, ch: [{ l: 'Go there now', f: () => { if (busy) { stopAct = true; queued = null; } setTimeout(() => aud && goTowards(aud), busy ? 400 : 0); } }, { l: 'Later' }] }); updateCta(); return; }
+  if (m.kind === 'assemblyIn') { sfx('done'); sim.award('assembly'); S.disc = Math.min(100, S.disc + 2); modal({ k: '📢 Assembly', t: 'You made it. The admin says:', h: `<p style="white-space:pre-line">${esc(m.text)}</p><p class="warnnote">You are marked present. Stay until it ends.</p>` }); save(); return; }
+  if (m.kind === 'assemblyDone') { assemblyOn = null; S.rep += 2; sim.gainXP(40); toast('The assembly is over. +2 rep for showing up.', 'good'); refresh(); save(); updateCta(); return; }
+  if (m.kind === 'assemblyMissed') { assemblyOn = null; S.disc -= 10; S.rep -= 3; sim.tidy(); modal({ k: '📢 Assembly', t: 'You missed the emergency assembly', x: `Discipline −10. You have been summoned to the SDC${m.fine ? ` and fined up to ₦${(+m.fine).toLocaleString()} from your DU Wallet` : ''}.` }); refreshWallet(); refresh(); save(true); updateCta(); return; }
   if (m.kind === 'roomInvite') { sfx('done'); const hall = HALLS.find(h => h.id === m.hall)?.n || ''; modal({ k: 'Room invite', t: `${n} invited you to their room`, x: `Room ${m.room}, ${hall}. The invite lasts 30 minutes.`, ch: [{ l: 'Go now', f: () => acceptVisit(m) }, { l: 'Later' }] }); }
   if (m.kind === 'trade') { sfx('done'); toast(m.text, 'good'); setTimeout(showOffers, 300); }
   if (m.kind === 'theft') { sfx('bad'); claimItems(); if (m.thief) modal({ k: 'Thief!', t: `You caught ${m.thief.name}`, x: m.text + ' You can report it to the game admin.', ch: [{ l: 'Report it', cls: 'red', f: () => net.api('report', { target: m.thief.id, reason: 'Caught trying to steal from my locker in the game' }).then(() => toast('Reported.'), () => { }) }, { l: 'Let it go' }] }); else toast(m.text, 'bad'); }
@@ -1103,11 +1158,11 @@ net.on('notice', m => {
   if (m.kind === 'elected' && sim) { acct.title = m.title; S.rep += 10; S.lead += 3; sim.award('office'); modal({ k: 'Election result', t: 'You won!', x: m.text + ' Your title now shows on your name tag.' }); refresh(); save(true); }
   loadSocial().then(() => pad.refreshPeople());
 });
-net.on('hello', m => chatLine('', `Connected. ${m.online} student${m.online === 1 ? '' : 's'} online.`, true));
+let helloN = 0; net.on('hello', m => { onlineN = m.online; updateTop(); chatLine('', helloN++ ? 'Reconnected.' : `Connected. ${m.online} student${m.online === 1 ? '' : 's'} online.`, true); }); net.on('online', m => { onlineN = m.n; updateTop(); });
 let kickedShown = false;
 function kicked(c) {
   if (kickedShown) return; kickedShown = true; playing = false;
-  const T = { 4002: ['Opened somewhere else', 'Your account was opened in another tab or device. Only one can play at a time.'], 4003: ['Account banned', 'This account has been banned for breaking the rules. If you think this is a mistake, contact the game admin.'], 4004: ['Account deleted', 'This account was deleted by the game admin. You can register a new account any time.'], 401: ['Please log in again', 'Your login has expired. Log in again to keep playing. Your progress up to your last save is safe.'] };
+  const T = { 4005: ['Disconnected by the admin', 'The game admin disconnected you. You can log in again, but please follow the rules.'], 4002: ['Opened somewhere else', 'Your account was opened in another tab or device. Only one can play at a time.'], 4003: ['Account banned', 'This account has been banned for breaking the rules. If you think this is a mistake, contact the game admin.'], 4004: ['Account deleted', 'This account was deleted by the game admin. You can register a new account any time.'], 401: ['Please log in again', 'Your login has expired. Log in again to keep playing. Your progress up to your last save is safe.'] };
   const [t, x] = T[c] || T[401];
   if (c === 4003 || c === 4004 || c === 403) net.setToken(null);
   modal({ k: 'DU Life', t: c === 403 ? T[4003][0] : t, x: c === 403 ? T[4003][1] : x, ch: [{ l: c === 4002 ? 'Play here instead' : 'OK', f: () => location.reload() }] });
@@ -1292,7 +1347,7 @@ function frame(now) {
       if (sceneId === 'campus' && sim.walked(moved)) refresh();
     } else if ((curAnim === 'walk' || curAnim === 'run') && !busy) setAnim('idle');
     // the real-life clock: every second the rules check the time (classes, chapel, curfew, needs)
-    idleAcc += dt; if (idleAcc >= 1) { idleAcc = 0; const m0 = Math.floor(S.hour * 60); sim.tick(); if (isoDay() !== gemKey) setupGems(); if (Math.floor(S.hour * 60) !== m0) refresh(); }
+    amb.tick(dt); idleAcc += dt; if (idleAcc >= 1) { idleAcc = 0; amb.set({ scene: sceneId, hour: S.hour, busy: remotes.size > 3 ? 1 : 0 }); const m0 = Math.floor(S.hour * 60); sim.tick(); if (isoDay() !== gemKey) setupGems(); if (Math.floor(S.hour * 60) !== m0) refresh(); }
     updateTog(dt);
     player.root.position.copy(playerPos); player.root.rotation.y = playerRy; player.update(dt, speed || actSpeed);
     if (sceneId === 'campus') { updateMatches(dt, now); updateGems(dt, now); }
@@ -1344,12 +1399,12 @@ addEventListener('resize', resize);
 async function startGame(state, fresh) {
   if (!DEPTS[acct.dept]) { acct.dept = Object.keys(DEPTS).find(k => DEPTS[k].f === 'FCAS') || 'CSC'; toast('Your old course is no longer offered in DU Life, so you were moved to ' + DEPTS[acct.dept].n + '.'); }
   S = state; S.outfit = S.outfit || acct.look?.outfit || 'corporate'; acct.look.outfit = S.outfit;
-  sim = createSim(acct, S, hooks); sim.tick(); setupGems();
+  sim = createSim(acct, S, hooks); sim.tick(); setupGems(); amb.set({ scene: sceneId, hour: S.hour }); amb.enable(ambOn);
   if (!offline) { const pollOn = () => net.api('health').then(r => { onlineN = r.online; updateTop(); }, () => { }); pollOn(); clearInterval(window.__onl); window.__onl = setInterval(pollOn, 60000); net.api('gems').then(r => { gemFound = r.found; }, () => { }); }
   if (preview) { scene.remove(preview.root); preview.dispose(); preview = null; }
   hideScreen(); makePlayer(); playing = true; mode = 'play';
   $('#hud').hidden = false; $('#chat').hidden = touch; $('#joy').hidden = !touch; document.body.classList.toggle('touch', touch);
-  if (!offline) { net.connect(); await loadSocial(); claimMoney(); claimItems(); setTimeout(showOffers, 2500); }
+  if (!offline) { net.connect(); await loadSocial(); claimMoney(); claimItems(); setTimeout(showOffers, 2500); setTimeout(catchUp, 4000); }
   const id = `room:${acct.hall}:${acct.room}`;
   await goScene(id, { instant: true });
   const b = inter.hot.find(h => h.id === myBedSpot()); if (b) { playerPos.set(b.x, 0, b.z + 1.3); player.root.position.copy(playerPos); }
@@ -1364,7 +1419,21 @@ async function startGame(state, fresh) {
 async function afterLogin(state) {
   if (!acct.look || !Object.keys(acct.look).length) acct.look = { g: acct.gender, skin: 2, hair: 0, hc: '#1b130e', top: TOPS[0], outfit: 'corporate' };
   if (!state) { creatorScreen(); return; }
-  startGame(state, false);
+  welcomeScreen(state);
+}
+// returning players: a "Continue" card over the campus instead of dropping straight into the game
+function welcomeScreen(state) {
+  if (/debug/.test(location.search)) return startGame(state, false); // automated tests go straight in
+  const d = new Date(gameMs(Date.now()) + 3600e3), day = DAYS[(Math.floor(gameMs(Date.now()) / 864e5) + 3) % 7] || '', money = Math.round(+state.money || 0);
+  screen(`<div class="wel"><div class="wlogo"><h1 class="logo">DU <span>Life</span></h1><p>Live your DU story.</p></div>
+    <div class="wcard"><div class="wme">${avChip(acct.look, acct.name)}<div><b>${esc(acct.name)}</b><small>${day} ${d.getUTCDate()} ${d.toLocaleString('en', { month: 'short', timeZone: 'UTC' })} · ${naira(money)}${state.streak?.n ? ` · 🔥 ${state.streak.n}` : ''}</small></div></div>
+    <button class="btn big wgo" type="button" id="wGo">Continue</button>
+    <div class="wfoot"><span>${offline ? 'Offline preview' : `Signed in as <b>@${esc(acct.uname || acct.name)}</b>`}</span><button class="linkb" type="button" id="wOut">${offline ? 'New life' : 'Log out'}</button></div></div>
+    <button class="wpill" type="button" id="wHow">📖 How to play</button></div>`);
+  $('#screen').classList.add('welcome');
+  $('#wGo').onclick = () => { $('#screen').classList.remove('welcome'); sfx('done'); startGame(state, false); };
+  $('#wOut').onclick = () => { $('#screen').classList.remove('welcome'); logout(); };
+  $('#wHow').onclick = () => modal({ k: 'Guide', t: 'How to play', h: HOW });
 }
 async function boot() {
   resize();
@@ -1378,7 +1447,7 @@ async function boot() {
   requestAnimationFrame(frame);
   loadStep(100, 'Ready'); setTimeout(() => $('#loading').hidden = true, 250);
   if (!offline && net.token) { try { const r = await net.api('me'); acct = r.user; return afterLogin(r.state); } catch { } }
-  if (offline) { try { const l = JSON.parse(localStorage.getItem(LKEY) || 'null'); if (l?.acct && l?.state && !l.state.done) { acct = l.acct; return startGame(l.state, false); } } catch { } }
+  if (offline) { try { const l = JSON.parse(localStorage.getItem(LKEY) || 'null'); if (l?.acct && l?.state && !l.state.done) { acct = l.acct; return welcomeScreen(l.state); } } catch { } }
   authScreen(net.token || (() => { try { return localStorage.getItem('dulife_known'); } catch { return null; } })() ? 'login' : 'signup');
 }
 try { if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) navigator.serviceWorker.register('sw.js').catch(() => { }); } catch { }

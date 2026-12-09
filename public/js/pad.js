@@ -9,7 +9,7 @@ const av = (look, name, on, size = '') => `<span class="pav ${size}${on ? ' on' 
 const ago = ts => { const s = (Date.now() - ts) / 1000; if (s < 60) return 'now'; if (s < 3600) return Math.floor(s / 60) + 'm'; if (s < 86400) return Math.floor(s / 3600) + 'h'; return Math.floor(s / 86400) + 'd'; };
 const hm = ts => new Date(ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 
-const I = {
+const I = { search: '<circle cx="11" cy="11" r="6.5" fill="none" stroke="currentColor" stroke-width="2"/><path d="M16 16l4.5 4.5" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>',
   msg: '<path d="M5 6.5A2.5 2.5 0 0 1 7.5 4h9A2.5 2.5 0 0 1 19 6.5v7a2.5 2.5 0 0 1-2.5 2.5H11l-4 3.5V16h0.5A2.5 2.5 0 0 1 5 13.5z"/>',
   ppl: '<circle cx="9" cy="9" r="3.2"/><path d="M3.5 19c.6-3 2.8-4.6 5.5-4.6s4.9 1.6 5.5 4.6"/><circle cx="16.5" cy="8" r="2.6"/><path d="M15.5 13.2c2.6-.2 4.6 1.3 5.1 4.3"/>',
   bank: '<path d="M3.5 9 12 4.5 20.5 9"/><path d="M5 10v7M9.5 10v7M14.5 10v7M19 10v7M3.5 19.5h17"/>',
@@ -60,10 +60,10 @@ export function createPad(G) {
     if (isOpen() && !app) home();
   }
   function shell(title, body, opt = {}) {
-    const S = G.S;
-    el.innerHTML = `<div class="dev" role="dialog" aria-label="DU Pad"><div class="scr${app ? ' inapp' : ''}">
+    const S = G.S, again = !!el.querySelector('.dev'); // already open: switch screens without replaying the slide-in
+    el.innerHTML = `<div class="dev${again ? ' again' : ''}" role="dialog" aria-label="DU Pad"><div class="scr${app ? ' inapp' : ''}">
       <div class="sbar"><b>${clock(S.hour)}</b><span>DU Pad</span><span class="sr">${G.offline ? 'Offline' : 'DU-WiFi'} <i class="wifi"></i> <i class="batt"><i style="width:${Math.max(12, Math.round(S.energy))}%"></i></i></span></div>
-      ${title ? `<div class="ah">${opt.noBack ? '' : `<button class="ib" type="button" data-nav="back" aria-label="Back">${ic('back')}</button>`}<h2>${esc(title)}</h2>${opt.act || '<span></span>'}</div>` : ''}
+      ${opt.top || (title ? `<div class="ah">${opt.noBack ? '' : `<button class="ib" type="button" data-nav="back" aria-label="Back">${ic('back')}</button>`}<h2>${esc(title)}</h2>${opt.act || '<span></span>'}</div>` : '')}
       <div class="ab${opt.flush ? ' flush' : ''}" id="padB">${body}</div>${opt.foot || ''}
       ${app ? '<button class="homebar" type="button" data-nav="home" aria-label="Home screen"><i></i></button>' : '<button class="homebar out" type="button" data-nav="close"><span>Back to campus</span><i></i></button>'}</div></div>
       <button class="padx" type="button" data-nav="close" aria-label="Close the Pad">${ic('x')}</button>`;
@@ -85,7 +85,7 @@ export function createPad(G) {
     if (!id) return home();
     go(id, arg);
   }
-  function close() { el.hidden = true; document.body.classList.remove('padon'); thread = null; app = null; }
+  function close() { el.hidden = true; el.innerHTML = ''; document.body.classList.remove('padon'); thread = null; app = null; }
   function go(id, arg) {
     app = id; sub = null;
     if (id === 'map') { close(); G.bigMap(); return; }
@@ -93,42 +93,81 @@ export function createPad(G) {
   }
   const needOnline = what => `<div class="blank">${ic('msg', 'big')}<b>${what} needs the online game</b><p>Play at the live link with an account to message real students, see who is online and post on Buzz. Everything else on the Pad works here.</p></div>`;
 
-  /* ---------- Messages ---------- */
+  /* ---------- Messages (laid out like Lagos Life: search, filters, day separators, a + tray and a ⋯ menu) ---------- */
+  let cFilter = 'all', cQuery = '';
+  const ls = (k, v) => { try { if (v === undefined) return JSON.parse(localStorage.getItem(k) || 'null'); localStorage.setItem(k, JSON.stringify(v)); } catch { return null; } };
+  const muted = () => ls('dulife_mute') || [];
+  const clearedAt = id => (ls('dulife_clr') || {})[id] || 0;
+  const when = ts => { const d = new Date(ts), n = new Date(); if (d.toDateString() === n.toDateString()) return hm(ts); const y = new Date(n - 864e5); if (d.toDateString() === y.toDateString()) return 'Yesterday'; return d.toLocaleDateString('en-NG', { month: 'short', day: 'numeric' }); };
+  const dayLabel = ts => { const d = new Date(ts), n = new Date(); if (d.toDateString() === n.toDateString()) return 'Today'; if (d.toDateString() === new Date(n - 864e5).toDateString()) return 'Yesterday'; return d.toLocaleDateString('en-NG', { weekday: 'short', month: 'short', day: 'numeric' }); };
   async function msgApp(id) {
     if (id) return openThread(id);
-    shell('Messages', '<p class="empty">Loading…</p>', { act: G.offline ? '' : `<button class="ib" type="button" id="pNew" aria-label="New message">${ic('plus')}</button>` });
+    sub = null; thread = null;
+    shell('Chats', '<p class="empty">Loading…</p>', { act: G.offline ? '' : `<button class="ib" type="button" id="pNew" aria-label="New message">${ic('plus')}</button>` });
     if (G.offline) { document.querySelector('#padB').innerHTML = needOnline('Messaging'); return; }
     wireNew();
-    try { convos = (await G.net.api('convos')).convos; } catch { convos = []; }
-    if (app !== 'msg' || thread) return;
-    const b = document.querySelector('#padB');
-    b.innerHTML = convos.length ? convos.map(c => `<button type="button" class="crow" data-th="${c.id}">${av(c.look, c.name, G.isOnline(c.id))}<div><b>${esc(c.name)}</b><span>${c.mine ? 'You: ' : ''}${esc(c.text)}</span></div><div class="cm"><time>${ago(c.ts)}</time>${unread.get(c.id) ? `<em>${unread.get(c.id)}</em>` : ''}</div></button>`).join('')
-      : `<div class="blank">${ic('msg', 'big')}<b>No chats yet</b><p>Tap + to message a friend. You can message anyone on your friends list.</p><button class="btn sm" type="button" id="pNew2">New message</button></div>`;
+    if (!convos) { try { convos = (await G.net.api('convos')).convos; } catch { convos = []; } } else G.net.api('convos').then(r => { convos = r.convos; if (app === 'msg' && !thread && !sub) drawChats(); }, () => { });
+    if (app !== 'msg' || thread || sub) return;
+    drawChats();
+  }
+  function drawChats() {
+    const b = document.querySelector('#padB'); if (!b) return; const mu = muted();
+    const un = convos.filter(c => unread.get(c.id)).length, onl = convos.filter(c => G.isOnline(c.id)).length;
+    let l = convos.filter(c => cFilter === 'all' || (cFilter === 'unread' ? unread.get(c.id) : G.isOnline(c.id))).filter(c => !cQuery || c.name.toLowerCase().includes(cQuery));
+    b.innerHTML = `<div class="csearch">${ic('search')}<input id="cS" placeholder="Search chats" value="${esc(cQuery)}" autocomplete="off"></div>
+      <div class="cfil">${[['all', 'All'], ['unread', `Unread${un ? ` <i>${un}</i>` : ''}`], ['online', `<b class="dot"></b> Online${onl ? ` ${onl}` : ''}`]].map(([k, t]) => `<button type="button" data-cf="${k}" aria-pressed="${cFilter === k}">${t}</button>`).join('')}</div>
+      ${l.length ? l.map(c => `<button type="button" class="crow chat" data-th="${c.id}">${av(c.look, c.name, G.isOnline(c.id))}<div><b>${esc(c.name)}${mu.includes(c.id) ? ' 🔕' : ''}</b><span>${+c.ts <= clearedAt(c.id) ? '<i>Chat cleared</i>' : (c.mine ? 'You: ' : '') + esc(c.text)}</span></div><div class="cmeta"><small>${when(+c.ts)}</small>${unread.get(c.id) ? `<i class="ub">${unread.get(c.id)}</i>` : ''}</div></button>`).join('')
+        : convos.length ? '<p class="empty">No chats match.</p>' : `<div class="blank">${ic('msg', 'big')}<b>No chats yet</b><p>Tap + to message a friend. You can message anyone on your friends list.</p><button class="btn sm" type="button" id="pNew2">New message</button></div>`}`;
     b.querySelectorAll('[data-th]').forEach(x => x.onclick = () => openThread(+x.dataset.th));
+    b.querySelectorAll('[data-cf]').forEach(x => x.onclick = () => { cFilter = x.dataset.cf; drawChats(); });
+    const q = b.querySelector('#cS'); q.oninput = () => { cQuery = q.value.trim().toLowerCase(); const p = q.selectionStart; drawChats(); const q2 = document.querySelector('#cS'); q2.focus(); q2.setSelectionRange(p, p); };
     const n2 = document.querySelector('#pNew2'); if (n2) n2.onclick = pickFriend;
   }
   function wireNew() { const n = document.querySelector('#pNew'); if (n) n.onclick = pickFriend; }
   function pickFriend() {
     const s = G.social || {}; const fr = [...(s.partner ? [s.partner] : []), ...(s.friends || []).filter(f => f.id !== s.partner?.id)];
     sub = 'pick';
-    shell('New message', fr.length ? fr.map(p => `<button type="button" class="crow" data-th="${p.id}">${av(p.look, p.name, p.online)}<div><b>${esc(p.name)}</b><span>${p.level}L · ${esc(DEPTS[p.dept]?.n || '')}</span></div><span></span></button>`).join('') : `<div class="blank">${ic('ppl', 'big')}<b>No friends yet</b><p>Add people from People → Online, or tap a student on campus.</p><button class="btn sm" type="button" data-app="ppl">Find people</button></div>`);
+    shell('New message', fr.length ? fr.map(p => `<button type="button" class="crow" data-th="${p.id}">${av(p.look, p.name, p.online)}<div><b>${esc(p.name)}</b><span>${p.level}L · ${esc(DEPTS[p.dept]?.n || '')}</span></div><span class="go">›</span></button>`).join('') : `<div class="blank">${ic('ppl', 'big')}<b>No friends yet</b><p>Add friends in the People app or by tapping students on campus.</p><button class="btn sm" type="button" data-app="ppl">Find people</button></div>`);
     document.querySelectorAll('#padB [data-th]').forEach(x => x.onclick = () => openThread(+x.dataset.th));
   }
   const bubble = m => `<div class="bub${m.mine ? ' me' : ''}">${esc(m.text)}<time>${hm(m.ts)}</time></div>`;
   async function openThread(id) {
     app = 'msg'; thread = id; sub = 'thread';
     const s = G.social || {}; const who = [...(s.friends || []), s.partner, ...(convos || []), ...online].find(p => p && p.id === id) || { name: 'Chat' };
-    shell(who.name, '<div class="thread" id="pTh"><p class="empty">Loading…</p></div>', { flush: true, act: `<button class="ib" type="button" id="pProf" aria-label="Profile">${av(who.look, who.name, G.isOnline(id), 'sm')}</button>`,
-      foot: `<form class="compose" id="pF"><input id="pI" maxlength="400" placeholder="Message ${esc(who.name.split(' ')[0])}" autocomplete="off"><button class="send" type="submit" aria-label="Send">${ic('send')}</button></form>` });
+    const nNew = unread.get(id) || 0, friend = !!(s.friends || []).find(f => f.id === id) || s.partner?.id === id;
+    shell('', '<div class="thread" id="pTh"><p class="empty">Loading…</p></div>', { flush: true,
+      top: `<div class="ah th"><button class="ib" type="button" data-nav="back" aria-label="Back">${ic('back')}</button><button type="button" class="who" id="pProf">${av(who.look, who.name, G.isOnline(id), 'sm')}<span><b>${esc(who.name)}</b><small>${G.isOnline(id) ? 'Online' : 'Offline'}</small></span></button><button class="ib" type="button" id="pMore" aria-label="Chat options">⋯</button></div>`,
+      foot: `<div class="tray" id="pTray" hidden>${[['💸', 'Send money', 'money', 'Lands in their DU Wallet'], ['🚪', 'Invite over', 'room', 'They can come to your room'], ['🔄', 'Trade or give', 'trade', 'Soap, garri, noodles…'], ['👤', 'View profile', 'prof', 'Their level and skills']].filter(([, , k]) => friend || k === 'prof').map(([i, t, k, d]) => `<button type="button" data-tr="${k}"><span>${i}</span><b>${t}</b><small>${d}</small></button>`).join('')}</div>
+        <form class="compose" id="pF"><button class="ib plus" type="button" id="pPlus" aria-label="More">${ic('plus')}</button><input id="pI" maxlength="400" placeholder="Message ${esc(who.name.split(' ')[0])}" autocomplete="off"><button class="send" type="submit" aria-label="Send">${ic('send')}</button></form>` });
     document.querySelector('#pProf').onclick = () => G.profile(id);
-    document.querySelector('#pF').onsubmit = e => { e.preventDefault(); const i = document.querySelector('#pI'); const t = i.value.trim(); if (!t) return; if (!G.net.send({ t: 'dm', to: id, text: t })) return G.toast('Not connected right now. Your message was not sent. Try again in a moment.', 'bad'); i.value = ''; };
+    document.querySelector('#pPlus').onclick = () => { const t = document.querySelector('#pTray'); t.hidden = !t.hidden; };
+    document.querySelector('#pMore').onclick = () => chatMenu(id, who);
+    document.querySelectorAll('[data-tr]').forEach(x => x.onclick = () => { const k = x.dataset.tr; document.querySelector('#pTray').hidden = true;
+      if (k === 'prof') return G.profile(id); if (k === 'room') { if (!G.sameHallGender(id)) return G.toast('Hall rooms are for the same gender only.', 'bad'); return G.inviteRoom(id, who.name); } if (k === 'trade') return G.tradeWith(id, who.name);
+      if (k === 'money') { sub = 'send'; sendMoney(id); } });
+    document.querySelector('#pF').onsubmit = e => { e.preventDefault(); const i = document.querySelector('#pI'); const t = i.value.trim(); if (!t) return; if (!G.net.send({ t: 'dm', to: id, text: t })) return G.toast('Not connected. Try again in a moment.', 'bad'); i.value = ''; G.track('chat'); };
     unread.delete(id); badges();
     try {
       const r = await G.net.api('dm/' + id); if (thread !== id) return;
-      const me = G.acct.id; const l = document.querySelector('#pTh');
-      l.innerHTML = r.msgs.map(m => bubble({ text: m.text, ts: +m.ts, mine: m.src === me })).join('') || `<div class="blank">${av(who.look, who.name, false, 'lg')}<b>${esc(who.name)}</b><p>Say hi. Messages stay on the DU server and only the two of you can read them.</p></div>`;
+      const me = G.acct.id, l = document.querySelector('#pTh'), cut = clearedAt(id), msgs = r.msgs.filter(m => +m.ts > cut);
+      let html = '', lastDay = '', firstNew = msgs.length - nNew;
+      msgs.forEach((m, k) => { const dl = dayLabel(+m.ts); if (dl !== lastDay) { html += `<div class="dsep"><span>${dl}</span></div>`; lastDay = dl; } if (nNew && k === firstNew) html += '<div class="newsep"><span>New messages</span></div>'; html += bubble({ text: m.text, ts: +m.ts, mine: m.src === me }); });
+      l.innerHTML = html || `<div class="blank">${av(who.look, who.name, false, 'lg')}<b>${esc(who.name)}</b><p>${cut ? 'You cleared this chat.' : 'Say hi. Messages stay on the DU server and only the two of you can read them.'}</p></div>`;
       document.querySelector('#padB').scrollTop = 1e6;
     } catch (e) { G.toast(e.message, 'bad'); }
+  }
+  function chatMenu(id, who) {
+    const mu = muted(), isMuted = mu.includes(id), b = document.querySelector('.scr');
+    const box = document.createElement('div'); box.className = 'cmenu';
+    box.innerHTML = `<div class="cm"><div class="cmh">${av(who.look, who.name, false, 'sm')}<b>${esc(who.name)}</b><button class="ib" type="button" data-cm="x" aria-label="Close">${ic('x')}</button></div>
+      ${[['👤', 'View profile', 'Level, background and skills', 'prof'], [isMuted ? '🔔' : '🔕', isMuted ? 'Unmute' : 'Mute', isMuted ? 'Get pop-ups for their messages again' : 'Their messages still arrive, quietly', 'mute'], ['🧹', 'Clear chat', 'Empties it on this phone. They keep theirs', 'clear'], ['🚩', `Report ${who.name}`, 'Scams, threats, anything not right', 'report', 1], ['🚫', `Block ${who.name}`, 'They cannot message you or interact with you', 'block', 1]].map(([i, t, d, k, red]) => `<button type="button" class="cmi${red ? ' red' : ''}" data-cm="${k}"><span>${i}</span><div><b>${esc(t)}</b><small>${d}</small></div></button>`).join('')}</div>`;
+    b.appendChild(box);
+    box.onclick = e => { if (e.target === box) return box.remove(); const x = e.target.closest('[data-cm]'); if (!x) return; const k = x.dataset.cm; box.remove();
+      if (k === 'prof') G.profile(id);
+      if (k === 'mute') { ls('dulife_mute', isMuted ? mu.filter(v => v !== id) : [...mu, id]); G.toast(isMuted ? 'Unmuted.' : `${who.name} is muted.`); }
+      if (k === 'clear') { const c = ls('dulife_clr') || {}; c[id] = Date.now(); ls('dulife_clr', c); openThread(id); }
+      if (k === 'report') G.report(id, who.name);
+      if (k === 'block') G.block(id, who.name); };
   }
   function onDm(m) {
     const me = G.acct.id, other = m.from === me ? m.to : m.from;
@@ -138,8 +177,9 @@ export function createPad(G) {
     }
     if (m.from === me) return;
     unread.set(other, (unread.get(other) || 0) + 1); badges();
-    G.toast(`${m.name}: ${m.text.slice(0, 60)}`, 'msg');
-    if (isOpen() && app === 'msg' && !sub) msgApp();
+    if (!muted().includes(other)) G.toast(`${m.name}: ${m.text.slice(0, 60)}`, 'msg');
+    if (convos) { const c = convos.find(x => x.id === other); if (c) { c.text = m.text; c.ts = m.ts || Date.now(); c.mine = false; convos.sort((x, y) => y.ts - x.ts); } else convos = null; }
+    if (isOpen() && app === 'msg' && !sub && !thread) msgApp();
   }
 
   /* ---------- People ---------- */
@@ -217,7 +257,7 @@ export function createPad(G) {
       catch (e) { btn.disabled = false; G.toast(e.message, 'bad'); }
     };
   }
-  function sendMoney() {
+  function sendMoney(pre) {
     const S = G.S; sub = 'send';
     if (G.offline) { shell('Send money', needOnline('Sending money')); return; }
     const fr = (G.social?.friends || []);
@@ -228,7 +268,8 @@ export function createPad(G) {
       <div class="f2"><label for="pAm2">Amount</label><div class="amtrow"><span>₦</span><input id="pAm2" inputmode="numeric" placeholder="0"></div></div>
       <div class="f2"><label for="pNo">Note (optional)</label><input id="pNo" maxlength="80" placeholder="For the suya"></div>
       <button class="btn wide" type="button" id="pGo">Send</button>` : `<div class="blank">${ic('bank', 'big')}<b>Add a friend first</b><p>You can only send money to people on your friends list.</p><button class="btn sm" type="button" data-app="ppl">Find people</button></div>`);
-    if (wallet == null) loadWallet().then(() => { if (sub === 'send') sendMoney(); });
+    if (wallet == null) loadWallet().then(() => { if (sub === 'send') sendMoney(pre); });
+    if (pre) { const sel = document.querySelector('#pTo'); if (sel) sel.value = String(pre); }
     const go = document.querySelector('#pGo'); if (!go) return;
     const a2 = document.querySelector('#pAm2'); a2.oninput = () => { const v = +a2.value.replace(/[^\d]/g, '') || 0; a2.value = v ? v.toLocaleString('en-NG') : ''; };
     go.onclick = async () => {
@@ -401,7 +442,7 @@ export function createPad(G) {
 
   el.addEventListener('click', e => {
     const n = e.target.closest('[data-nav]');
-    if (n) { const k = n.dataset.nav; if (k === 'close') close(); else if (k === 'home') home(); else if (k === 'back') { if (app === 'msg' && sub) msgApp(); else if (app === 'bank' && sub) bankApp(); else home(); } return; }
+    if (n) { const k = n.dataset.nav; if (k === 'close') close(); else if (k === 'home') home(); else if (k === 'back') { if (app === 'msg' && sub === 'send' && thread) openThread(thread); else if (app === 'msg' && sub) msgApp(); else if (app === 'bank' && sub) bankApp(); else home(); } return; }
     const a = e.target.closest('[data-app]'); if (a) go(a.dataset.app);
   });
   el.addEventListener('keydown', e => { e.stopPropagation(); if (e.key === 'Escape') close(); });

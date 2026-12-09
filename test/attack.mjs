@@ -191,6 +191,19 @@ console.log('\n8. Recovery, room visits, trades, stealing');
   ws.ws.close();
 }
 
+// 9. NEW ADMIN POWERS must all need the key
+console.log('\n9. Admin powers without the key');
+{
+  const v = await mkuser({ name: 'Admin Target' });
+  for (const [path, body] of [['api/admin/announce', { text: 'pwned' }], ['api/admin/assembly', { text: 'pwned', minutes: 1 }], [`api/admin/users/${v.id}/money`, { amount: 100000 }], [`api/admin/users/${v.id}/kick`, {}], ['api/admin/awards/run', {}]]) {
+    for (const hdr of [{}, { 'X-Admin-Key': 'guess' }, { 'X-Admin-Key': '' }]) { const r = await api(path, { body, headers: hdr }); if (r.s === 200) hit('CRIT', 'Admin power without key', path); }
+    const r2 = await api(path, { body, token: v.token }); if (r2.s === 200) hit('CRIT', 'Admin power with a player token', path);
+  }
+  const d = await api(`api/admin/users/${v.id}/details`, { token: v.token }); if (d.s === 200) hit('HIGH', 'Player details leak', 'a player token opened admin details'); else safe('admin powers and details all need the admin key');
+  const pr = await api(`api/user/${v.id}`, { token: v.token }); if (/"dob"|"pass"|"rcode"|"wallet"|"money"/.test(JSON.stringify(pr.j))) hit('HIGH', 'Profile leak', 'public profile shows private fields'); else safe('public profile has no private fields');
+  const aw = await api('api/awards', { token: v.token }); if (/"wallet"|"pass"|"dob"/.test(JSON.stringify(aw.j))) hit('MED', 'Awards leak', 'standings show private fields'); else safe('weekly standings show names and scores only');
+}
+
 // 7. HEADERS / CSP
 console.log('\n7. Response headers');
 {
