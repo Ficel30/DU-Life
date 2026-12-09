@@ -224,18 +224,38 @@ export function createPad(G) {
     const S = G.S; sub = view || null;
     if (view === 'send') return sendMoney();
     if (view === 'cashout') return cashOut();
+    if (view === 'topup') return topUp();
     shell('DU Wallet', `<div class="card">
       <div class="ct"><span>DU WALLET</span><span>Send &amp; receive</span></div>
       <b class="bal">${G.offline ? 'Online only' : wallet == null ? '…' : naira(wallet)}</b>
       <div class="cf"><span>${esc(G.acct.name)}</span><span>Spending cash <b>${naira(S.money)}</b></span></div></div>
-      <p class="empty">Your Wallet is money you can send to friends. It fills up with a weekly credit and with money people send you. Cash it out to spend around campus.</p>
+      <p class="empty">Your Wallet is money you can send to friends. It fills up with a weekly credit and with money people send you. Cash it out to spend around campus, or top it up from your spending cash to send more.</p>
       <div class="two"><button class="btn" type="button" id="pSend">${ic('send', 'tiny')} Send to a friend</button><button class="btn alt" type="button" id="pCash">Cash out to spend</button></div>
+      <button class="btn alt wide" type="button" id="pTop" style="margin-top:8px">Top up from cash</button>
       <div class="info"><div><span>Weekly credit</span><b>${naira(G.walletStipend())}</b><small>Added every week, automatically</small></div><div><span>Spending cash</span><b>${naira(S.money)}</b><small>Allowance &amp; what you earn on campus</small></div></div>
       <h3 class="sec">Activity</h3>
       <div class="txl">${(S.tx || []).length ? (S.tx || []).slice(0, 25).map(t => `<div class="tx"><div><b>${esc(t.t)}</b><span>${esc(t.w)}</span></div><em class="${t.a >= 0 ? 'in' : 'out'}">${t.a >= 0 ? '+' : '−'}${naira(Math.abs(t.a))}</em></div>`).join('') : '<p class="empty">No activity yet.</p>'}</div>`);
     if (wallet == null && !G.offline) loadWallet().then(() => { if (app === 'bank' && !sub) bankApp(); });
     document.querySelector('#pSend').onclick = () => bankApp('send');
-    document.querySelector('#pCash').onclick = () => bankApp('cashout');
+    document.querySelector('#pCash').onclick = () => bankApp('cashout'); document.querySelector('#pTop').onclick = () => bankApp('topup');
+  }
+  function topUp() {
+    const S = G.S; sub = 'topup';
+    if (G.offline) { shell('Top up', needOnline('The DU Wallet')); return; }
+    shell('Top up', `<p class="empty">Move spending cash into your DU Wallet so you can send it to friends. Up to ₦200,000 a day.</p>
+      <div class="card"><div class="ct"><span>SPENDING CASH</span><span>Available</span></div><b class="bal">${naira(S.money)}</b></div>
+      <div class="f2"><label for="pTu">Amount</label><div class="amtrow"><span>₦</span><input id="pTu" inputmode="numeric" placeholder="0"></div></div>
+      <div class="chips">${[1000, 5000, 20000].map(n => `<button type="button" class="chip" data-tu="${n}">${naira(n)}</button>`).join('')}</div>
+      <button class="btn wide" type="button" id="pTuGo">Top up</button>`);
+    const inp = document.querySelector('#pTu');
+    inp.oninput = () => { const v = +inp.value.replace(/[^\d]/g, '') || 0; inp.value = v ? v.toLocaleString('en-NG') : ''; };
+    document.querySelectorAll('[data-tu]').forEach(x => x.onclick = () => { inp.value = (+x.dataset.tu).toLocaleString('en-NG'); });
+    document.querySelector('#pTuGo').onclick = async () => {
+      const amount = +inp.value.replace(/[^\d]/g, '') || 0; if (amount < 100) return G.toast('Top up at least ₦100.', 'bad'); if (amount > S.money) return G.toast('You do not have that much cash.', 'bad');
+      const btn = document.querySelector('#pTuGo'); btn.disabled = true;
+      try { await G.saveNow(); const r = await G.net.api('wallet/topup', { amount }); wallet = r.balance; if (r.cash != null) { S.money = r.cash; S.adjV = Math.max(S.adjV || 0, r.v || 0); } G.sim.txLog('Topped up DU Wallet', -amount); G.toast(r.msg, 'good'); G.changed(true); bankApp(); }
+      catch (e) { btn.disabled = false; G.toast(e.message, 'bad'); }
+    };
   }
   function cashOut() {
     const S = G.S; sub = 'cashout';
@@ -253,7 +273,7 @@ export function createPad(G) {
       if (amount < 100) return G.toast('Cash out at least ₦100.', 'bad');
       if (wallet != null && amount > wallet) return G.toast('Your DU Wallet does not have that much.', 'bad');
       const btn = document.querySelector('#pCoGo'); btn.disabled = true;
-      try { const r = await G.net.api('wallet/cashout', { amount }); wallet = r.balance; S.money += r.amount; G.sim.txLog('Cashed out to spending', -r.amount); G.toast(`Cashed out ${naira(r.amount)} to spending cash.`, 'good'); G.changed(true); bankApp(); }
+      try { const r = await G.net.api('wallet/cashout', { amount }); wallet = r.balance; if (r.cash != null) { S.money = r.cash; S.adjV = Math.max(S.adjV || 0, r.v || 0); } G.sim.txLog('Cashed out to spending', r.amount); G.toast(`Cashed out ${naira(r.amount)} to spending cash.`, 'good'); G.changed(true); bankApp(); }
       catch (e) { btn.disabled = false; G.toast(e.message, 'bad'); }
     };
   }

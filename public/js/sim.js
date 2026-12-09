@@ -130,6 +130,8 @@ export function createSim(acct, S, hk) {
   const svc = () => (dow() === 4 && S.hour >= 11.5 && S.hour <= 13.4) || (dow() === 6 && S.hour >= 7.5 && S.hour <= 10.25);
   const svcEnd = () => dow() === 4 ? 13.5 : 10.5;
   const allow = () => (STARTS.find(s => s.id === S.start) || STARTS[1]).allow;
+  const realWeek = () => Math.floor((Date.now() + 3600e3 - 4 * 864e5) / (7 * 864e5)); // real Lagos weeks, Monday to Sunday
+  const gigLeft = () => 3 - (S.gigs?.w === realWeek() ? S.gigs.n : 0);
   const attRate = () => S.held ? Math.min(1, S.att / S.held) : 1;
   const cgNum = () => S.tu ? S.tq / S.tu : 0;
   const cg = () => S.tu ? cgNum().toFixed(2) : '—';
@@ -272,7 +274,7 @@ export function createSim(acct, S, hk) {
       { g: 'Classes', l: 'Photography class', h: 1, spot: 'movies', pose: 'study', cost: 300, hot: [0, 5].includes(dow()) && S.hour >= 15 && S.hour < 17, tag: `Mon and Sat, 3pm to 5pm. +Photography. You are level ${lvl(S.photo)}.`, req: () => ![0, 5].includes(dow()) || S.hour < 15 || S.hour >= 17 ? 'Photography class is Mon and Sat, 3pm to 5pm.' : S.photoClass === S.day ? 'You already had photography class today.' : '', e: { photo: 10, vibes: 3, energy: -5 }, run: () => { S.photoClass = S.day; track('techclass'); } },
       { g: 'Challenge', l: 'Hacking challenge: capture the flag', h: 0.5, spot: 'gig', pose: 'study', game: 'ctf', hot: !!S.hacker && S.ctfDay !== S.day, tag: 'Break 3 firewalls on the practice server. Win ₦3,000. Once a day.', req: () => !S.hacker ? 'Take an ethical hacking class first.' : S.ctfDay === S.day ? 'The practice server resets tomorrow.' : '' },
       { l: 'Learn to code', h: 1.5, spot: 'code', pose: 'study', tag: `+Tech. You are level ${lvl(S.code)}.`, e: { code: 6, energy: -10, vibes: -2 } },
-      { l: 'Freelance web gig', h: 2.5, spot: 'gig', pose: 'study', earn: '6,000+', hus: 1, tag: `Needs Tech level 3. You are level ${lvl(S.code)}.`, req: () => S.code < 30 ? 'You need Tech level 3. Learn to code first.' : '', e: { energy: -15 }, run: () => { const pay = Math.round((6000 + S.code * 130) / 500) * 500; S.money += pay; S.code += 2; note(`A client paid ${naira(pay)} for a landing page.`, 'good'); } },
+      { l: 'Freelance web gig', h: 2.5, spot: 'gig', pose: 'study', earn: '5,000+', hus: 1, gig: 1, tag: `Needs Tech level 3. Up to 3 gigs a week (${gigLeft()} left this week). You are level ${lvl(S.code)}.`, req: () => S.code < 30 ? 'You need Tech level 3. Learn to code first.' : gigLeft() <= 0 ? 'Clients only send 3 gigs a week. New ones on Monday.' : S.energy < 25 ? 'Too tired to code.' : '', e: { energy: -15 }, run: () => { const pay = Math.min(8000, 5000 + lvl(S.code) * 300); S.money += pay; txLog('Freelance web gig', pay); S.code += 1; const w = realWeek(); S.gigs = S.gigs?.w === w ? { w, n: S.gigs.n + 1 } : { w, n: 1 }; note(`A client paid ${naira(pay)} for a landing page. ${gigLeft()} gig${gigLeft() === 1 ? '' : 's'} left this week.`, 'good'); } },
       { l: 'Download movies on the Wi-Fi', h: 0.75, spot: 'movies', pose: 'study', tag: '+Vibes', e: { vibes: 12, energy: -3 } }
     ],
     admin: () => [
@@ -332,6 +334,7 @@ export function createSim(acct, S, hk) {
   }
   function reqOf(a) {
     const r = a.req ? a.req() : ''; if (r) return r;
+    if (a.earn && !a.gig && (S.hdone || {})[a.l] === S.day) return 'You already did this today. Come back tomorrow.';
     if (a.cost && S.money < a.cost) return 'Not enough money.';
     return '';
   }
@@ -339,6 +342,7 @@ export function createSim(acct, S, hk) {
   const SNAP = ['know', 'energy', 'food', 'vibes', 'spirit', 'hygiene', 'clothes', 'money', 'rep', 'code', 'hustle', 'disc', 'fyp', 'dance', 'charm', 'sport', 'lead', 'photo'];
   function doAct(a) {
     const before = {}; SNAP.forEach(k => before[k] = S[k]);
+    if (a.earn && !a.gig) { S.hdone = S.hdone && S.hdone._d === S.day ? S.hdone : { _d: S.day }; S.hdone[a.l] = S.day; } // each paid hustle once a campus day
     if (a.id === 'myroom' || a.id === 'outfit' || a.id === 'visit') { a.run(); return null; }
     if (a.id === 'bath') feel('bath', 'Fresh and Clean', 'Nothing beats a cold bucket bath.', 6, 3);
     S.hourStart = S.hour; S.money -= a.cost || 0; if (a.use) S.inv[a.use] = Math.max(0, (S.inv[a.use] || 0) - 1); applyE(a.e); a.run && a.run(); tidy();

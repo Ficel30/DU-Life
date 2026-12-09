@@ -639,11 +639,14 @@ function setOutfit(o) { S.outfit = o; acct.look = { ...acct.look, outfit: o }; c
 
 /* ================= saving ================= */
 let saveT = 0, lastPut = 0;
+// the server owns corrections to cash (admin fines and gifts, wallet moves, glitch clean-ups): take its number
+function applyFix(f) { if (!S || !f) return; const was = S.money; S.adjV = f.v; S.money = f.money; refresh(); if (f.cut && was - f.money > 1000) toast('Your cash was corrected by the server.', 'bad'); }
+const saveNow = () => offline ? Promise.resolve() : net.api('state', { state: S }, 'PUT').then(r => { lastPut = Date.now(); if (r?.fix) applyFix(r.fix); return r; });
 function save(force) {
   if (!S || !acct) return;
   if (offline) { try { localStorage.setItem(LKEY, JSON.stringify({ acct, state: S })); } catch { } return; }
   clearTimeout(saveT); const now = Date.now();
-  const doPut = () => { lastPut = Date.now(); net.api('state', { state: S }, 'PUT').catch(() => { }); };
+  const doPut = () => { lastPut = Date.now(); return net.api('state', { state: S }, 'PUT').then(r => { if (r?.fix) applyFix(r.fix); return r; }, () => { }); };
   if (force || now - lastPut > 15000) doPut(); else saveT = setTimeout(doPut, 15000 - (now - lastPut));
 }
 addEventListener('pagehide', () => save(true));
@@ -975,7 +978,7 @@ const pad = createPad({
   toggleQuality: () => { quality = quality === 'high' ? 'fast' : 'high'; try { localStorage.setItem(QKEY, quality); } catch { } applyQuality(); },
   match: k => match(k, S.day, S.hour, sim.epochDay()), track: k => { sim.track(k); save(); }, claim: id => { const e = sim.claim(id); if (!e) { sfx('coin'); save(true); } return e; }, sfxOn: () => sfxOn, toggleSfx: () => { sfxOn = !sfxOn; try { localStorage.setItem('dulife_sfx', sfxOn ? '1' : '0'); } catch { } }, saveNow: () => offline ? Promise.resolve() : net.api('state', { state: S }, 'PUT'),
   how: () => modal({ k: 'Guide', t: 'How to play', h: HOW }), logout: () => logout(), walletStipend: () => WALLET_STIPEND,
-  inviteRoom: (id, n) => inviteRoom(id, n), tradeWith: (id, n) => tradeWith(id, n), sameHallGender: id => { const f = social?.friends?.find(x => x.id === id); return !f || HALLS.find(h => h.id === f.hall)?.g === HALLS.find(h => h.id === acct.hall)?.g; },
+  saveNow: () => saveNow(), inviteRoom: (id, n) => inviteRoom(id, n), tradeWith: (id, n) => tradeWith(id, n), sameHallGender: id => { const f = social?.friends?.find(x => x.id === id); return !f || HALLS.find(h => h.id === f.hall)?.g === HALLS.find(h => h.id === acct.hall)?.g; },
   report: (id, n) => modal({ t: `Report ${n}`, h: '<textarea id="rpT" maxlength="300" placeholder="What happened?"></textarea>', ch: [{ l: 'Send report', cls: 'red', f: () => net.api('report', { target: id, reason: document.querySelector('#rpT')?.value || '' }).then(() => toast('Report sent. Thank you.'), e => toast(e.message, 'bad')) }, { l: 'Cancel' }] }),
   block: (id, n) => modal({ t: `Block ${n}?`, x: 'They will not be able to message you, see you or interact with you.', ch: [{ l: 'Block', cls: 'red', f: () => net.api('block', { target: id }).then(() => { toast(`${n} is blocked.`); removeRemote(id); loadSocial(); pad.open('msg'); }) }, { l: 'Cancel' }] }),
   goTo: id => {
@@ -1135,11 +1138,16 @@ function updateTog(dt) {
 net.on('dm', m => pad.onDm(m));
 net.on('post', () => pad.onPost());
 net.on('money', () => claimMoney());
+net.on('cash', m => {
+  if (!S || (S.adjV || 0) >= m.v) return; S.money = Math.max(0, Math.round(S.money + m.d)); S.adjV = m.v; refresh(); save(true);
+  if (/glitch/.test(m.why || '')) modal({ k: 'Cash', t: 'Your cash was corrected', x: `${m.why} You now have ${naira(S.money)}.` });
+  else if (!/DU Wallet/.test(m.why || '')) toast(`${m.d > 0 ? '+' : '−'}${naira(Math.abs(m.d))} · ${m.why}`, m.d > 0 ? 'good' : 'bad');
+});
 net.on('notice', m => {
   const n = m.from?.name;
   if (m.kind === 'announce') { sfx('done'); seenAnn(m.id); modal({ k: '📢 Announcement', t: 'From the DU Admin', h: `<p style="white-space:pre-line">${esc(m.text)}</p>` }); return; }
   if (m.kind === 'award') { sfx('level'); sim.feel('award', 'Campus Star', m.title, 20, 48); modal({ k: 'Weekly awards', t: m.title, x: `Congratulations! ₦${(+m.prize).toLocaleString()} has been added to your DU Wallet. Everyone on campus has been told.` }); refreshWallet(); refresh(); save(true); return; }
-  if (m.kind === 'adminMoney') { sfx(m.amount > 0 ? 'coin' : 'bad'); modal({ k: 'DU Wallet', t: m.amount > 0 ? `+₦${(+m.amount).toLocaleString()} from the admin` : `Fined ₦${Math.abs(m.amount).toLocaleString()}`, x: m.reason }); refreshWallet(); return; }
+  if (m.kind === 'adminMoney') { sfx(m.amount > 0 ? 'coin' : 'bad'); modal({ k: 'From the DU Admin', t: m.amount > 0 ? `+₦${(+m.amount).toLocaleString()} for you` : `You were fined ₦${Math.abs(m.amount).toLocaleString()}`, x: `${m.reason}${m.amount < 0 ? ' It was taken from your cash straight away.' : ''}` }); refreshWallet(); return; }
   if (m.kind === 'assembly') { assemblyOn = { ends: performance.now() + m.left, text: m.text }; sfx('bad'); const aud = campus.doors.find(d => d.id === 'auditorium');
     modal({ k: '📢 Emergency assembly', t: 'Come to the Auditorium now', x: `The DU admin has called everyone online to the Auditorium. You have ${Math.max(1, Math.round(m.left / 60000))} minute${m.left > 90000 ? 's' : ''}. Anyone who does not come will be summoned to the SDC${m.fine ? ` and fined ₦${(+m.fine).toLocaleString()}` : ''}.`, ch: [{ l: 'Go there now', f: () => { if (busy) { stopAct = true; queued = null; } setTimeout(() => aud && goTowards(aud), busy ? 400 : 0); } }, { l: 'Later' }] }); updateCta(); return; }
   if (m.kind === 'assemblyIn') { sfx('done'); sim.award('assembly'); S.disc = Math.min(100, S.disc + 2); modal({ k: '📢 Assembly', t: 'You made it. The admin says:', h: `<p style="white-space:pre-line">${esc(m.text)}</p><p class="warnnote">You are marked present. Stay until it ends.</p>` }); save(); return; }

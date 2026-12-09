@@ -63,7 +63,7 @@ textarea{width:100%;min-height:80px;border:1px solid #d8ddd5;border-radius:10px;
  </form>
  <div id="app" hidden>
   <div class="stats" id="stats"></div>
-  <div class="tabs"><button type="button" data-t="reports" aria-pressed="true">Reports</button><button type="button" data-t="users" aria-pressed="false">Players</button><button type="button" data-t="posts" aria-pressed="false">Buzz posts</button><button type="button" data-t="elections" aria-pressed="false">Elections</button><button type="button" data-t="campus" aria-pressed="false">Campus</button></div>
+  <div class="tabs"><button type="button" data-t="reports" aria-pressed="true">Reports</button><button type="button" data-t="users" aria-pressed="false">Players</button><button type="button" data-t="posts" aria-pressed="false">Buzz posts</button><button type="button" data-t="elections" aria-pressed="false">Elections</button><button type="button" data-t="money" aria-pressed="false">Money</button><button type="button" data-t="campus" aria-pressed="false">Campus</button></div>
   <div id="view"></div>
  </div>
 </main>
@@ -128,6 +128,18 @@ textarea{width:100%;min-height:80px;border:1px solid #d8ddd5;border-radius:10px;
             '<div class="acts">' + (e.status === 'open' ? '<button class="btn sm" type="button" data-eop="' + e.id + ':end">End and count</button>' : '') + (e.status !== 'cancelled' ? '<button class="btn sm red" type="button" data-eop="' + e.id + ':cancel">Cancel</button>' : '') + '</div></div>';
         }).join('') : '<p class="empty">No elections yet. They start when a player opens the Elections app.</p>') + '</div>';
       }
+      if (t === 'money') {
+        var mo = await api('money'), N = function (n) { return '₦' + Math.round(n).toLocaleString(); };
+        var fx = mo.fix && mo.fix.done ? '<p class="meta">Glitch clean-up on ' + when(mo.fix.at) + ': ' + mo.fix.done.length + ' account' + (mo.fix.done.length === 1 ? '' : 's') + ' brought back to a fair amount' + (mo.fix.done.length ? ' (' + mo.fix.done.slice(0, 12).map(function (d) { return esc(d.name) + ' ' + N(d.from) + ' → ' + N(d.to); }).join(', ') + (mo.fix.done.length > 12 ? '…' : '') + ')' : '') + '.</p>' : '';
+        v.innerHTML = '<div class="panel"><h3>💰 Everyone\'s money</h3><p class="meta">Cash is the ₦ in their top bar (spent around campus). The DU Wallet is money they can send to friends. "Fair" is their background\'s starting money plus one Monday allowance plus ₦30,000; anyone above it is flagged. Fines come out of cash at once, then the wallet.</p>' +
+          '<div class="kv"><div>Players<b>' + mo.users.length + '</b></div><div>All cash<b>' + N(mo.totalCash) + '</b></div><div>All wallets<b>' + N(mo.totalWallet) + '</b></div><div>Flagged<b>' + mo.users.filter(function (x) { return x.cash > x.fair; }).length + '</b></div></div>' + fx + '</div>' +
+          '<div class="list">' + mo.users.map(function (x) {
+            var hi = x.cash > x.fair;
+            return '<div class="item"><div><b>' + esc(x.name) + '</b> <span class="meta">@' + esc(x.uname) + ' · #' + x.id + (x.bg ? ' · ' + esc(x.bg) : '') + '</span>' + (x.online ? '<span class="tag on">Online</span>' : '') + (hi ? '<span class="tag red">Above fair</span>' : '') + (x.banned ? '<span class="tag red">Banned</span>' : '') +
+              '<div class="meta">Cash <b>' + N(x.cash) + '</b> · Wallet <b>' + N(x.wallet) + '</b> · Total <b>' + N(x.total) + '</b> · Fair cash ' + N(x.fair) + ' · Tech ' + x.tech + ' · Hustle ' + x.hustle + '</div></div>' +
+              '<div class="acts"><button class="btn sm red" type="button" data-mf="' + x.id + '">Fine</button><button class="btn sm" type="button" data-mg="' + x.id + '">Give</button>' + (hi ? '<button class="btn sm ghost" type="button" data-mn="' + x.id + '">Reset to fair</button>' : '') + '<button class="btn sm ghost" type="button" data-det="' + x.id + '">Details</button></div></div>';
+          }).join('') + '</div>';
+      }
       if (t === 'campus') {
         var aw = await api('awards'), as = await api('assembly');
         var rk = function (l, f) { return l.length ? '<ol>' + l.map(function (x) { return '<li>' + esc(x.name) + ' <span class="meta">' + f(x.v) + '</span></li>'; }).join('') + '</ol>' : '<p class="empty">Nobody yet.</p>'; };
@@ -159,6 +171,8 @@ textarea{width:100%;min-height:80px;border:1px solid #d8ddd5;border-radius:10px;
         if (on && !confirm('Ban this player? They are logged out at once and cannot log back in.')) return;
         b.disabled = true; toast((await api('ban', { id: +b.dataset.ban, on: on })).msg);
       } else if (b.dataset.det) { return details(+b.dataset.det); }
+      else if (b.dataset.mf || b.dataset.mg) { var fine = !!b.dataset.mf, uid = +(b.dataset.mf || b.dataset.mg), a = prompt(fine ? 'Fine how much (₦)? It comes out of their cash straight away (then their DU Wallet if cash is not enough).' : 'Give how much (₦)? It goes into their cash straight away.'); if (!a || !(+a > 0)) return; var why = prompt('Reason (the player sees this):', fine ? 'Breaking campus rules' : 'Reward from the DU admin'); if (why == null) return; b.disabled = true; toast((await api('users/' + uid + '/money', { amount: fine ? -Math.round(+a) : Math.round(+a), reason: why })).msg); }
+      else if (b.dataset.mn) { if (!confirm('Bring this player\'s cash back down to a fair amount?')) return; b.disabled = true; toast((await api('users/' + b.dataset.mn + '/normalize', {})).msg); }
       else if (b.dataset.res) { b.disabled = true; await api('reports/' + b.dataset.res + '/resolve', {}); toast('Report resolved.'); }
       else if (b.dataset.rc) {
         if (!confirm('Make a new one-time recovery code for this player? Their old code stops working. Only give it to the player in person after checking who they are.')) return;
@@ -195,7 +209,7 @@ textarea{width:100%;min-height:80px;border:1px solid #d8ddd5;border-radius:10px;
       if (e.target === box || e.target.closest('[data-x]')) return box.remove();
       var b = e.target.closest('button'); if (!b) return;
       try {
-        if (b.dataset.give !== undefined || b.dataset.fine !== undefined) { var fine = b.dataset.fine !== undefined, a = prompt((fine ? 'Fine' : 'Give') + ' ' + u.name + ' how much (₦)? It comes ' + (fine ? 'out of' : 'into') + ' their DU Wallet.'); if (!a || !(+a > 0)) return; var why = prompt('Reason (the player sees this):', fine ? 'Breaking campus rules' : 'Reward from the DU admin'); if (why == null) return; toast((await api('users/' + u.id + '/money', { amount: fine ? -Math.round(+a) : Math.round(+a), reason: why })).msg); box.remove(); details(u.id); }
+        if (b.dataset.give !== undefined || b.dataset.fine !== undefined) { var fine = b.dataset.fine !== undefined, a = prompt((fine ? 'Fine' : 'Give') + ' ' + u.name + ' how much (₦)? It comes ' + (fine ? 'out of their cash at once (then their DU Wallet)' : 'into their cash at once') + '.'); if (!a || !(+a > 0)) return; var why = prompt('Reason (the player sees this):', fine ? 'Breaking campus rules' : 'Reward from the DU admin'); if (why == null) return; toast((await api('users/' + u.id + '/money', { amount: fine ? -Math.round(+a) : Math.round(+a), reason: why })).msg); box.remove(); details(u.id); }
         if (b.dataset.kick !== undefined) { if (!confirm('Disconnect ' + u.name + ' now? They can log back in.')) return; toast((await api('users/' + u.id + '/kick', {})).msg); box.remove(); show(tab); }
       } catch (er) { toast(er.message); }
     });

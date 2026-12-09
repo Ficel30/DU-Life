@@ -488,7 +488,7 @@ async function main() {
     // money
     const w0 = (await req('api/wallet', { token: B1.token })).j.balance;
     r = await req(`api/admin/users/${B1.id}/money`, { headers: ah, body: { amount: 2500, reason: 'Helped at the event' } }); ok(r.s === 200, 'P admin gives a player money');
-    ok((await req('api/wallet', { token: B1.token })).j.balance === w0 + 2500, 'P the money lands in their DU Wallet');
+    ok((await req('api/me', { token: B1.token })).j.state?.money === 82500 && (await req('api/wallet', { token: B1.token })).j.balance === w0, 'P the money lands in their cash at once (not the wallet)');
     r = await req(`api/admin/users/${B1.id}/money`, { headers: ah, body: { amount: -9999999 } }); ok(r.s === 400, 'N fines are capped');
     r = await req(`api/admin/users/${B1.id}/money`, { headers: ah, body: { amount: -99999 } }); ok(r.s === 200 && (await req('api/wallet', { token: B1.token })).j.balance === 0, 'N a fine bigger than the wallet empties it but never goes below ₦0');
     // assembly (shortened by ASSEMBLY_MS in tests)
@@ -520,6 +520,41 @@ async function main() {
     ok((await req('api/wallet', { token: A1.token })).j.balance >= wa0 + 10000 || (await req('api/admin/awards', { headers: ah })).j.last?.won?.length > 0, 'P the winner gets the prize in their DU Wallet');
     r = await req(`api/user/${A1.id}`, { token: C1.token }); ok(r.j.user?.awards?.length >= 0, 'P awards appear on the profile');
     wa.close();
+  }
+
+  // ---------- cash: admin fines and gifts land at once, the server guards against impossible jumps, wallet top-up and cash-out ----------
+  {
+    const M1 = await user({ name: 'Money Moji' }), M2 = await user({ name: 'Money Musa' });
+    await req('api/state', { token: M1.token, method: 'PUT', body: { state: { start: 'avg', money: 50000, xp: 10 } } });
+    const wm = await sock(M1.token); await wm.wait(m => m.t === 'hello');
+    r = await req(`api/admin/users/${M1.id}/money`, { headers: ah, body: { amount: -10000, reason: 'Fighting' } }); ok(r.s === 200 && r.j.cash === 40000, 'P an admin fine comes out of cash at once', JSON.stringify(r.j));
+    ok(!!(await wm.wait(m => m.t === 'cash' && m.d === -10000)), 'P the player is told live and their game updates');
+    r = await req('api/me', { token: M1.token }); ok(r.j.state?.money === 40000, 'P the saved cash already shows the fine', r.j.state?.money);
+    r = await req('api/state', { token: M1.token, method: 'PUT', body: { state: { start: 'avg', money: 50000, xp: 10 } } });
+    ok(r.j.fix?.money === 40000, 'N an old save without the fine still gets fined (cannot dodge it)', JSON.stringify(r.j));
+    r = await req('api/state', { token: M1.token, method: 'PUT', body: { state: { start: 'avg', money: 40000, xp: 10, adjV: r.j.fix.v } } });
+    ok(!r.j.fix && (await req('api/me', { token: M1.token })).j.state.money === 40000, 'N the fine is never taken twice');
+    r = await req(`api/admin/users/${M1.id}/money`, { headers: ah, body: { amount: 3000, reason: 'Helped clean' } }); ok(r.j.cash === 43000, 'P an admin gift goes into cash at once');
+    const w0 = (await req('api/wallet', { token: M1.token })).j.balance;
+    r = await req(`api/admin/users/${M1.id}/money`, { headers: ah, body: { amount: -(43000 + 2000), reason: 'Big fine' } }); ok(r.j.cash === 0 && r.j.wallet === w0 - 2000, 'N a fine bigger than cash takes the rest from the DU Wallet', JSON.stringify(r.j));
+    // guard
+    await req('api/state', { token: M2.token, method: 'PUT', body: { state: { start: 'big', money: 60000 } } });
+    r = await req('api/state', { token: M2.token, method: 'PUT', body: { state: { start: 'big', money: 2000000 } } }); ok(r.j.fix?.cut && r.j.fix.money < 200000, 'N a sudden jump to ₦2,000,000 is cut back by the server', JSON.stringify(r.j));
+    r = await req('api/state', { token: M2.token, method: 'PUT', body: { state: { start: 'big', money: 70000, adjV: r.j.fix?.v } } }); ok(!r.j.fix, 'P normal earning is not touched');
+    // top up and cash out
+    r = await req('api/wallet/topup', { token: M2.token, body: { amount: 999999 } }); ok(r.s === 400, 'N top-ups are limited per go');
+    r = await req('api/wallet/topup', { token: M2.token, body: { amount: 50000 } }); ok(r.s === 200 && r.j.cash === 20000, 'P top up the DU Wallet from cash', JSON.stringify(r.j));
+    r = await req('api/wallet/topup', { token: M2.token, body: { amount: 30000 } }); ok(r.s === 400 && /only have/.test(r.j.error), 'N cannot top up more cash than you have');
+    r = await req('api/wallet/cashout', { token: M2.token, body: { amount: 5000 } }); ok(r.s === 200 && r.j.cash === 25000, 'P cash out moves wallet money into cash on the server', JSON.stringify(r.j));
+    r = await req('api/state', { token: M2.token, method: 'PUT', body: { state: { start: 'big', money: 25000, adjV: r.j.v } } }); ok(!r.j.fix, 'P after a cash-out the next save matches');
+    // money list + reset to fair
+    await req('api/state', { token: M1.token, method: 'PUT', body: { state: { start: 'hus', money: 0, adjV: 99 } } });
+    r = await req('api/admin/money'); ok(r.s === 403, 'N the money list needs the admin key');
+    r = await req('api/admin/money', { headers: ah }); ok(r.s === 200 && r.j.users.length > 3 && r.j.users[0].total >= r.j.users[r.j.users.length - 1].total && 'fair' in r.j.users[0], 'P admin sees everyone\'s money, richest first');
+    const M3 = await user({ name: 'Money Mide' }); await req('api/state', { token: M3.token, method: 'PUT', body: { state: { start: 'hus', money: 900000 } } });
+    r = await req(`api/admin/users/${M3.id}/normalize`, { headers: ah, body: {} }); ok(r.s === 200 && (await req('api/me', { token: M3.token })).j.state.money === 48000, 'P reset to fair brings inflated cash back down', r.j.msg);
+    r = await req(`api/admin/users/${M3.id}/normalize`, { headers: ah, body: {} }); ok(r.s === 400, 'N a fair account is not reset');
+    wm.close();
   }
 
   // ---------- leaderboard ----------

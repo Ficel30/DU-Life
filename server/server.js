@@ -152,6 +152,8 @@ async function pgStore(url) {
     alter table users add column if not exists wk text;
     alter table users add column if not exists awards text;
     alter table users add column if not exists seen bigint;
+    alter table users add column if not exists cadj text;
+    alter table users add column if not exists mg text;
     create table if not exists kv(k text primary key, v text);
     create table if not exists trades(id serial primary key, src int, dst int, item text, n int, price int, status text, created bigint, csrc boolean default false, cdst boolean default false);
     create index if not exists trades_src on trades(src); create index if not exists trades_dst on trades(dst);
@@ -337,7 +339,11 @@ app.post('/api/login', wrap(async (req, res) => {
 }));
 app.get('/api/me', auth(async (req, res) => { await settleWallet(req.u); res.json({ user: me(req.u), state: typeof req.u.state === 'string' ? JSON.parse(req.u.state) : req.u.state }); }));
 app.get('/api/wallet', auth(async (req, res) => res.json({ balance: await settleWallet(req.u), stipend: WALLET.stipend })));
-app.put('/api/state', auth(async (req, res) => { const str = JSON.stringify(req.body?.state ?? null); if (str.length > STATE_MAX) return res.status(413).json({ error: 'Game save is too large.' }); await store.updateUser(req.u.id, { state: str, wk: weekTrack(req.u, req.body?.state), seen: Date.now() }); res.json({ ok: true }); }));
+app.put('/api/state', auth(async (req, res) => {
+  const st = req.body?.state ?? null; if (JSON.stringify(st).length > STATE_MAX) return res.status(413).json({ error: 'Game save is too large.' });
+  const g = cashGuard(req.u, st), str = JSON.stringify(st);
+  await store.updateUser(req.u.id, { state: str, wk: weekTrack(req.u, st), seen: Date.now(), mg: g.mg }); res.json({ ok: true, ...(g.fix ? { fix: g.fix } : {}) });
+}));
 app.put('/api/look', auth(async (req, res) => { const look = cleanLook(req.body?.look, req.u.gender); await store.updateUser(req.u.id, { look: JSON.stringify(look) }); const c = clients.get(req.u.id); if (c) { c.look = look; toScene(c.scene, { t: 'look', id: c.id, look }, c.id); } res.json({ ok: true }); }));
 app.get('/api/user/:id', auth(async (req, res) => { const u = await store.userById(req.params.id); if (!u) return res.status(404).json({ error: 'Not found' }); res.json({ user: { ...pub(u), ...profileExtra(u), mate: u.hall === req.u.hall && u.room === req.u.room && u.id !== req.u.id }, online: clients.has(u.id), rel: relView(await store.rels(req.u.id), req.u.id, u.id) }); }));
 function relView(rels, me, other) {
@@ -403,6 +409,20 @@ app.get('/api/online', auth(async (req, res) => {
   const out = []; for (const c of clients.values()) { if (c.id === req.u.id || c.blocks.has(req.u.id) || mine?.blocks.has(c.id)) continue; out.push({ id: c.id, name: c.name, look: c.look, dept: c.dept, level: c.level, where: coarse(c.scene) }); if (out.length >= 80) break; }
   res.json({ online: out, total: clients.size });
 }));
+const topups = new Map();
+// one cash operation at a time per player, so a check and its deduction can never interleave with another request
+const cashLocks = new Map();
+const withCash = (id, fn) => { const p = (cashLocks.get(id) || Promise.resolve()).then(fn, fn); cashLocks.set(id, p.catch(() => { })); return p; };
+// move money between your cash and your DU Wallet (the server checks your saved cash)
+app.post('/api/wallet/topup', auth(async (req, res) => withCash(req.u.id, async () => {
+  const amount = int(req.body?.amount); if (!(amount >= 100 && amount <= 50000)) return res.status(400).json({ error: 'Top up between ₦100 and ₦50,000 at a time.' });
+  const day = Math.floor((Date.now() + 3600e3) / 864e5), tu = topups.get(req.u.id) || { day, sum: 0 }; if (tu.day !== day) { tu.day = day; tu.sum = 0; }
+  if (tu.sum + amount > 200000) return res.status(429).json({ error: `You can move up to ₦200,000 into your wallet per day. ₦${(200000 - tu.sum).toLocaleString()} left today.` });
+  const u = await store.userById(req.u.id), c = cashOf(u); if (amount > c) return res.status(400).json({ error: `You only have ₦${c.toLocaleString()} in cash.` });
+  tu.sum += amount; topups.set(req.u.id, tu);
+  const cash = await cashAdj(u.id, -amount, 'Moved to your DU Wallet'); const wallet = await store.creditWallet(u.id, amount);
+  res.json({ ok: true, msg: `₦${amount.toLocaleString()} moved to your DU Wallet.`, cash, balance: wallet, v: lastAdjV.get(u.id) });
+})));
 app.post('/api/transfer', auth(async (req, res) => {
   const to = int(req.body?.to), amount = int(req.body?.amount), note = clean(req.body?.note, 80);
   if (!(amount >= 100 && amount <= 500000)) return res.status(400).json({ error: 'Send between \u20A6100 and \u20A6500,000.' });
@@ -429,14 +449,15 @@ app.post('/api/transfers/claim', auth(async (req, res) => {
   for (const t of l) { if (!names[t.src]) names[t.src] = (await store.userById(t.src))?.name || 'Someone'; }
   res.json({ tx: l.map(t => ({ amount: t.amount, note: t.note, from: names[t.src], ts: +t.ts })), balance });
 }));
-app.post('/api/wallet/cashout', auth(async (req, res) => {
+app.post('/api/wallet/cashout', auth(async (req, res) => withCash(req.u.id, async () => {
   const amount = int(req.body?.amount);
   if (!(amount >= WALLET.min && amount <= WALLET.max)) return res.status(400).json({ error: `Cash out between \u20A6${WALLET.min} and \u20A6${WALLET.max.toLocaleString()}.` });
   const bal = await settleWallet(req.u);
   const left = await store.debitWallet(req.u.id, amount);
   if (left === false) return res.status(400).json({ error: `Your DU Wallet only has \u20A6${bal.toLocaleString()}.` });
-  res.json({ ok: true, amount, balance: left });
-}));
+  const cash = await cashAdj(req.u.id, amount, 'From your DU Wallet');
+  res.json({ ok: true, amount, balance: left, cash, v: lastAdjV.get(req.u.id) });
+})));
 app.get('/api/posts', auth(async (req, res) => { const bl = new Set((await store.blocks(req.u.id)).map(x => x.a === req.u.id ? x.b : x.a)); res.json({ posts: (await store.posts(req.u.id, +req.query.before || 0)).filter(p => !bl.has(p.uid)).map(p => ({ id: p.id, uid: p.uid, name: p.name, text: p.text, ts: +p.ts, likes: p.likes, liked: !!p.liked })) }); }));
 app.post('/api/posts', auth(async (req, res) => {
   const text = unphone(clean(req.body?.text, 280)); if (text.length < 2) return res.status(400).json({ error: 'Write something first.' });
@@ -579,6 +600,43 @@ app.post('/api/admin/users/:id/recovery', admin(async (req, res) => {
   const u = await store.userById(int(req.params.id)); if (!u) return res.status(404).json({ error: 'Player not found.' });
   res.json({ ok: true, code: await newRecovery(u.id), msg: `New recovery code for @${u.uname}. Give it to them in person; it works once.` });
 }));
+/* ---- cash is kept in each player's save, so the server watches it ----
+   - admin fines and gifts, wallet top-ups and corrections are "cash changes" with a number (v); each save says which ones
+     it already has (state.adjV), and the server applies any it is missing, so a change can never be lost or applied twice
+   - cash may not grow faster than CASH_RATE per hour (allowance + honest hustling fit easily); anything more is cut back */
+const CASH_RATE = +process.env.CASH_RATE || 150000;
+function cashGuard(u, st) {
+  if (!st || typeof st !== 'object') return { mg: u.mg || null };
+  const adj = jp(u.cadj) || { v: 0, l: [] }, have = +st.adjV || 0, pend = adj.l.filter(x => x.v > have); let fix = null, plus = 0;
+  st.money = Math.max(0, Math.round(+st.money || 0));
+  if (pend.length) { const d = pend.reduce((a, x) => a + x.d, 0); plus = pend.reduce((a, x) => a + Math.max(0, x.d), 0); st.money = Math.max(0, st.money + d); st.adjV = adj.v; fix = { v: adj.v, money: st.money }; }
+  const now = Date.now(); let g = jp(u.mg); if (!g || now - g.t0 > 3600e3) g = { t0: now, m0: Math.min(st.money, g ? g.m0 + CASH_RATE + plus : st.money) };
+  else g.m0 += plus;
+  const allow = g.m0 + CASH_RATE * Math.max(0.25, (now - g.t0) / 3600e3 + 0.25);
+  if (st.money > allow) { st.money = Math.round(allow); st.adjV = adj.v; fix = { v: adj.v, money: st.money, cut: true }; }
+  return { mg: JSON.stringify(g), fix };
+}
+async function cashAdj(id, d, why) {
+  const u = await store.userById(id); if (!u) return null; const a = jp(u.cadj) || { v: 0, l: [] }; d = Math.round(d);
+  a.v++; a.l.push({ v: a.v, d, why, ts: Date.now() }); a.l = a.l.slice(-40);
+  const st = jp(u.state); let money = null, g = jp(u.mg);
+  if (st && typeof st === 'object') { st.money = Math.max(0, Math.round((+st.money || 0) + d)); st.adjV = a.v; money = st.money; if (g && d > 0) g.m0 += d; if (g && d < 0) g.m0 = Math.min(g.m0, money); }
+  await store.updateUser(id, { cadj: JSON.stringify(a), ...(st ? { state: JSON.stringify(st) } : {}), ...(g ? { mg: JSON.stringify(g) } : {}) });
+  push(id, { t: 'cash', v: a.v, d, why, money }); lastAdjV.set(id, a.v); return money;
+}
+const lastAdjV = new Map();
+const cashOf = u => Math.max(0, Math.round(+(jp(u.state) || {}).money || 0));
+const START_ALLOW = { big: 60000, avg: 20000, pk: 18000, sch: 14000, hus: 9000 };
+const fairCash = u => { const st = jp(u.state) || {}, a = START_ALLOW[st.start] || 20000; return 2 * a + 30000; }; // starting money + one Monday allowance + honest hustling
+// one-time clean-up after the freelance-gig glitch (Dec 2026): bring inflated cash back to a fair amount
+setTimeout(async () => {
+  try {
+    const K = process.env.MONEY_FIX_KEY || 'fix-money-1'; if (await store.getKV(K)) return; await store.setKV(K, { started: Date.now() }); const done = [];
+    for (const u of await store.allUsers()) { const c = cashOf(u), f = fairCash(u); if (c > f) { await cashAdj(u.id, f - c, 'Money made through the freelance and hustle glitch was removed. Your cash is back to a fair amount.'); done.push({ id: u.id, name: u.name, from: c, to: f }); } }
+    await store.setKV(K, { at: Date.now(), done }); if (K !== 'fix-money-1') await store.setKV('fix-money-1', { at: Date.now(), done }); if (done.length) console.log(K + ':', done.length, 'accounts reset');
+  } catch (e) { console.error('fix-money-1', e); }
+}, 4000).unref();
+
 /* ---- week tracking for the weekly awards (Lagos weeks start on Monday) ---- */
 const weekNo = (ms = Date.now()) => Math.floor((ms + 3600e3 - 4 * 864e5) / (7 * 864e5));
 const jp = v => { try { return typeof v === 'string' ? JSON.parse(v) : v || null; } catch { return null; } };
@@ -640,14 +698,27 @@ app.get('/api/admin/users/:id/details', admin(async (req, res) => {
     social: { friends: rels.filter(r => r.kind === 'friend' && r.status === 'accepted').length, partner: !!rels.find(r => r.kind === 'date' && r.status === 'accepted'), reportsAgainst: reps.filter(r => r.target === u.id).length, reportsBy: reps.filter(r => r.src === u.id).length } });
 }));
 app.post('/api/admin/announce', admin(async (req, res) => { const text = clean(req.body?.text, 400); if (!text) return res.status(400).json({ error: 'Write the announcement.' }); await announce(text); res.json({ ok: true, msg: `Announcement sent to ${clients.size} online player${clients.size === 1 ? '' : 's'} and posted on Buzz.` }); }));
-app.post('/api/admin/users/:id/money', admin(async (req, res) => {
+app.post('/api/admin/users/:id/money', admin(async (req, res) => withCash(int(req.params.id), async () => {
   const u = await store.userById(req.params.id); if (!u) return res.status(404).json({ error: 'Player not found.' });
   const amt = Math.trunc(+req.body?.amount || 0), why = clean(req.body?.reason, 120) || (amt > 0 ? 'Reward from the DU admin' : 'Fine from the DU admin');
   if (!amt || Math.abs(amt) > 100000) return res.status(400).json({ error: 'Amount must be between ₦1 and ₦100,000 (use minus for a fine).' });
-  let bal; if (amt > 0) bal = await store.creditWallet(u.id, amt); else { const have = Math.max(0, Math.floor(+u.wallet || 0)), take = Math.min(have, -amt); bal = take ? await store.debitWallet(u.id, take) : have; }
-  push(u.id, { t: 'notice', kind: 'adminMoney', amount: amt, reason: why }); res.json({ ok: true, msg: `${amt > 0 ? 'Gave' : 'Fined'} ${u.name} ₦${Math.abs(amt).toLocaleString()}.`, balance: bal });
-}));
+  // a fine comes out of their cash at once (the ₦ in their top bar); whatever cash cannot cover comes out of the DU Wallet
+  let cash, wallet = Math.max(0, Math.floor(+u.wallet || 0)), fromCash = amt, fromWallet = 0;
+  if (amt < 0) { const c = cashOf(u); fromCash = -Math.min(c, -amt); fromWallet = Math.min(wallet, -amt + fromCash); }
+  cash = fromCash ? await cashAdj(u.id, fromCash, why) : cashOf(u); if (fromWallet) wallet = await store.debitWallet(u.id, fromWallet) || 0;
+  push(u.id, { t: 'notice', kind: 'adminMoney', amount: amt, reason: why });
+  res.json({ ok: true, msg: `${amt > 0 ? 'Gave' : 'Fined'} ${u.name} ₦${Math.abs(amt).toLocaleString()}${fromWallet ? ` (₦${(-fromCash).toLocaleString()} from cash, ₦${fromWallet.toLocaleString()} from the DU Wallet)` : ''}. Cash now ₦${(cash ?? 0).toLocaleString()}.`, cash, wallet });
+})));
 app.post('/api/admin/users/:id/kick', admin(async (req, res) => { const c = clients.get(int(req.params.id)); if (!c) return res.status(400).json({ error: 'That player is not online.' }); c.ws.close(4005, 'kicked'); res.json({ ok: true, msg: `${c.name} was disconnected.` }); }));
+app.get('/api/admin/money', admin(async (req, res) => {
+  const l = (await store.allUsers()).map(u => { const st = jp(u.state) || {}, cash = cashOf(u), wallet = Math.max(0, Math.floor(+u.wallet || 0)); return { id: u.id, name: u.name, uname: u.uname, bg: START_N[st.start] || '', cash, wallet, total: cash + wallet, fair: fairCash(u), tech: Math.min(10, Math.floor((+st.code || 0) / 10)), hustle: Math.min(10, Math.floor((+st.hustle || 0) / 10)), banned: !!u.banned, online: clients.has(u.id) }; }).sort((a, b) => b.total - a.total);
+  res.json({ users: l, totalCash: l.reduce((a, x) => a + x.cash, 0), totalWallet: l.reduce((a, x) => a + x.wallet, 0), fix: await store.getKV('fix-money-1') });
+}));
+app.post('/api/admin/users/:id/normalize', admin(async (req, res) => {
+  const u = await store.userById(req.params.id); if (!u) return res.status(404).json({ error: 'Player not found.' });
+  const c = cashOf(u), f = fairCash(u); if (c <= f) return res.status(400).json({ error: `${u.name} has ₦${c.toLocaleString()}, which is already fair (up to ₦${f.toLocaleString()}).` });
+  await cashAdj(u.id, f - c, 'The admin brought your cash back to a fair amount.'); res.json({ ok: true, msg: `${u.name}'s cash went from ₦${c.toLocaleString()} to ₦${f.toLocaleString()}.` });
+}));
 app.get('/api/admin/awards', admin(async (req, res) => res.json({ ...(await standings()), last: await store.getKV('lastAwards'), prize: PRIZE })));
 app.post('/api/admin/awards/run', admin(async (req, res) => { const r = await runAwards(weekNo()); res.json({ ok: true, msg: r.lines.length ? 'Awards announced:\n' + r.lines.join('\n') : 'Nobody qualifies yet this week.' }); }));
 // emergency assembly: everyone online is called to the Auditorium; whoever is not there in time is fined and summoned to the SDC

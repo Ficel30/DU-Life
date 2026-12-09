@@ -204,6 +204,21 @@ console.log('\n9. Admin powers without the key');
   const aw = await api('api/awards', { token: v.token }); if (/"wallet"|"pass"|"dob"/.test(JSON.stringify(aw.j))) hit('MED', 'Awards leak', 'standings show private fields'); else safe('weekly standings show names and scores only');
 }
 
+// 10. CASH: top-up races, negative amounts, sudden jumps
+console.log('\n10. Cash and wallet');
+{
+  const v = await mkuser({ name: 'Cash Racer' });
+  await api('api/state', { method: 'PUT', token: v.token, body: { state: { start: 'avg', money: 30000 } } });
+  const w0 = (await api('api/wallet', { token: v.token })).j.balance;
+  const race = await Promise.all([1, 2, 3, 4, 5].map(() => api('api/wallet/topup', { token: v.token, body: { amount: 20000 } })));
+  const w1 = (await api('api/wallet', { token: v.token })).j.balance, me = (await api('api/me', { token: v.token })).j.state;
+  if (w1 - w0 > 30000 || me.money < 0) hit('CRIT', 'Top-up race', `wallet grew by ${w1 - w0} from ₦30,000 cash`); else safe(`parallel top-ups cannot spend the same cash twice (wallet +${w1 - w0})`);
+  for (const amount of [-5000, 0, 1e12, '5e4', 50.5]) { const r = await api('api/wallet/topup', { token: v.token, body: { amount } }); if (r.s === 200 && !(+amount >= 100 && +amount <= 50000)) hit('HIGH', 'Bad top-up accepted', String(amount)); }
+  safe('odd top-up amounts are refused');
+  const j1 = await api('api/state', { method: 'PUT', token: v.token, body: { state: { start: 'avg', money: 1000000, adjV: me.adjV } } });
+  if (!j1.j.fix?.cut) hit('HIGH', 'Cash jump accepted', 'a save jumping to ₦1,000,000 was kept'); else safe('a sudden jump in cash is cut back by the server');
+}
+
 // 7. HEADERS / CSP
 console.log('\n7. Response headers');
 {
