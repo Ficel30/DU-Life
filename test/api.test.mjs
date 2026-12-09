@@ -18,6 +18,7 @@ const freshIp = () => `10.0.${Math.floor(ipN / 250)}.${(ipN++ % 250) + 1}`;
 
 function ok(cond, name, extra = '') { if (cond) { pass++; } else { fail++; fails.push(name + (extra ? ` -> ${extra}` : '')); console.log('  FAIL', name, extra); } }
 async function req(p, { body, method, token, headers = {}, ip } = {}) {
+  if (p === 'api/state' && body && typeof body === 'object' && body.cv === undefined && !arguments[1].oldClient) body = { ...body, cv: 81 }; // the game sends its version with every save
   const r = await fetch(BASE + p, { method: method || (body !== undefined ? 'POST' : 'GET'), headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': ip || freshIp(), ...(token ? { Authorization: 'Bearer ' + token } : {}), ...headers }, body: body !== undefined ? (typeof body === 'string' ? body : JSON.stringify(body)) : undefined });
   let j = null; try { j = await r.json(); } catch { }
   return { s: r.status, j: j || {}, h: r.headers };
@@ -34,7 +35,7 @@ async function user(o = {}) {
 }
 function sock(token) {
   return new Promise((res) => {
-    const ws = new WebSocket(`ws://localhost:${PORT}/ws?t=${encodeURIComponent(token || '')}`);
+    const ws = new WebSocket(`ws://localhost:${PORT}/ws?t=${encodeURIComponent(token || '')}&v=81`);
     const got = []; const waiters = [];
     ws.on('message', d => { const m = JSON.parse(d); got.push(m); waiters.forEach(w => w()); });
     ws.on('close', (code) => { ws.closedCode = code; waiters.forEach(w => w()); });
@@ -555,6 +556,15 @@ async function main() {
     r = await req(`api/admin/users/${M3.id}/normalize`, { headers: ah, body: {} }); ok(r.s === 200 && (await req('api/me', { token: M3.token })).j.state.money === 48000, 'P reset to fair brings inflated cash back down', r.j.msg);
     r = await req(`api/admin/users/${M3.id}/normalize`, { headers: ah, body: {} }); ok(r.s === 400, 'N a fair account is not reset');
     wm.close();
+  }
+
+  // ---------- old versions of the game ----------
+  {
+    const O = await user({ name: 'Old Client Ola' });
+    r = await req('api/state', { token: O.token, method: 'PUT', body: { state: { money: 5 }, cv: 50 } }); ok(r.s === 426 && /Reload/.test(r.j.error), 'N an old version of the game cannot save', JSON.stringify(r.j));
+    r = await req('api/state', { token: O.token, method: 'PUT', body: { state: { money: 5 } }, oldClient: true }); ok(r.s === 426, 'N a save with no version is refused');
+    const old = await new Promise(res => { const ws = new WebSocket(`ws://localhost:${PORT}/ws?t=${encodeURIComponent(O.token)}`); ws.on('close', c => res(c)); ws.on('error', () => { }); });
+    ok(old === 4001, 'N an old game is disconnected and told to reload', String(old));
   }
 
   // ---------- leaderboard ----------

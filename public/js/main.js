@@ -7,7 +7,7 @@ import { createAvatar } from './avatar.js';
 import { createSim, freshState, STARTS, PALS, naira, DAYS, SEMS, clock, cls, clamp, SKILLS, lvl, DCH, WCH, INV, ACH } from './sim.js';
 import { RoomEnvironment } from '../vendor/RoomEnvironment.js';
 import { createAmbience } from './ambience.js';
-import { createNet } from './net.js';
+import { createNet, CLIENT_VER } from './net.js';
 import { createPad } from './pad.js';
 import { match } from './matches.js';
 import { MENUS, plevel, xpFor, mins, secsOf, fillSecs, hourOf, gameMs, SPEED } from './sim.js';
@@ -640,13 +640,14 @@ function setOutfit(o) { S.outfit = o; acct.look = { ...acct.look, outfit: o }; c
 /* ================= saving ================= */
 let saveT = 0, lastPut = 0;
 // the server owns corrections to cash (admin fines and gifts, wallet moves, glitch clean-ups): take its number
+let reloadAsked = false; const needReload = () => { if (reloadAsked) return; reloadAsked = true; modal({ k: 'DU Life', t: 'A new version is ready', x: 'Reload to keep playing. Your progress is safe.', ch: [{ l: 'Reload now', f: () => location.reload() }] }); };
 function applyFix(f) { if (!S || !f) return; const was = S.money; S.adjV = f.v; S.money = f.money; refresh(); if (f.cut && was - f.money > 1000) toast('Your cash was corrected by the server.', 'bad'); }
-const saveNow = () => offline ? Promise.resolve() : net.api('state', { state: S }, 'PUT').then(r => { lastPut = Date.now(); if (r?.fix) applyFix(r.fix); return r; });
+const saveNow = () => offline ? Promise.resolve() : net.api('state', { state: S, cv: CLIENT_VER }, 'PUT').then(r => { lastPut = Date.now(); if (r?.fix) applyFix(r.fix); return r; });
 function save(force) {
   if (!S || !acct) return;
   if (offline) { try { localStorage.setItem(LKEY, JSON.stringify({ acct, state: S })); } catch { } return; }
   clearTimeout(saveT); const now = Date.now();
-  const doPut = () => { lastPut = Date.now(); return net.api('state', { state: S }, 'PUT').then(r => { if (r?.fix) applyFix(r.fix); return r; }, () => { }); };
+  const doPut = () => { lastPut = Date.now(); return net.api('state', { state: S, cv: CLIENT_VER }, 'PUT').then(r => { if (r?.fix) applyFix(r.fix); return r; }, e => { if (/new version/.test(e?.message || '')) needReload(); }); };
   if (force || now - lastPut > 15000) doPut(); else saveT = setTimeout(doPut, 15000 - (now - lastPut));
 }
 addEventListener('pagehide', () => save(true));

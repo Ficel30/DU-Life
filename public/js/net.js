@@ -1,3 +1,4 @@
+export const CLIENT_VER = 81; // must be at least the server's MIN_CLIENT
 // Talks to the DU Life server. When no server answers (for example inside a preview), the game runs offline.
 const TKEY = 'dulife_token';
 const BASE = (typeof window !== 'undefined' && window.DU_API) || '';
@@ -37,7 +38,7 @@ export function createNet() {
     },
     connect() {
       wantOpen = true; if (!online || !token) return;
-      const u = new URL('ws', BASE || location.href); u.protocol = u.protocol === 'https:' ? 'wss:' : 'ws:'; u.searchParams.set('t', token);
+      const u = new URL('ws', BASE || location.href); u.protocol = u.protocol === 'https:' ? 'wss:' : 'ws:'; u.searchParams.set('t', token); u.searchParams.set('v', CLIENT_VER);
       ws = new WebSocket(u);
       ws.onopen = () => { retry = 0; N.emit('open'); queue.splice(0).forEach(m => ws.send(m)); };
       ws.onmessage = e => { let m; try { m = JSON.parse(e.data); } catch { return; } N.emit(m.t, m); };

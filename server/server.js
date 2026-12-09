@@ -340,6 +340,7 @@ app.post('/api/login', wrap(async (req, res) => {
 app.get('/api/me', auth(async (req, res) => { await settleWallet(req.u); res.json({ user: me(req.u), state: typeof req.u.state === 'string' ? JSON.parse(req.u.state) : req.u.state }); }));
 app.get('/api/wallet', auth(async (req, res) => res.json({ balance: await settleWallet(req.u), stipend: WALLET.stipend })));
 app.put('/api/state', auth(async (req, res) => {
+  if (!(+req.body?.cv >= MIN_CLIENT)) return res.status(426).json({ error: 'A new version of DU Life is out. Reload the page to keep playing.' });
   const st = req.body?.state ?? null; if (JSON.stringify(st).length > STATE_MAX) return res.status(413).json({ error: 'Game save is too large.' });
   const g = cashGuard(req.u, st), str = JSON.stringify(st);
   await store.updateUser(req.u.id, { state: str, wk: weekTrack(req.u, st), seen: Date.now(), mg: g.mg }); res.json({ ok: true, ...(g.fix ? { fix: g.fix } : {}) });
@@ -605,6 +606,7 @@ app.post('/api/admin/users/:id/recovery', admin(async (req, res) => {
      it already has (state.adjV), and the server applies any it is missing, so a change can never be lost or applied twice
    - cash may not grow faster than CASH_RATE per hour (allowance + honest hustling fit easily); anything more is cut back */
 const CASH_RATE = +process.env.CASH_RATE || 150000;
+const MIN_CLIENT = 81; // older games (unlimited freelance gigs) may not save; they are told to reload
 function cashGuard(u, st) {
   if (!st || typeof st !== 'object') return { mg: u.mg || null };
   const adj = jp(u.cadj) || { v: 0, l: [] }, have = +st.adjV || 0, pend = adj.l.filter(x => x.v > have); let fix = null, plus = 0;
@@ -631,9 +633,9 @@ const fairCash = u => { const st = jp(u.state) || {}, a = START_ALLOW[st.start] 
 // one-time clean-up after the freelance-gig glitch (Dec 2026): bring inflated cash back to a fair amount
 setTimeout(async () => {
   try {
-    const K = process.env.MONEY_FIX_KEY || 'fix-money-1'; if (await store.getKV(K)) return; await store.setKV(K, { started: Date.now() }); const done = [];
+    const K = process.env.MONEY_FIX_KEY || 'fix-money-2'; // run 2: again after old versions were locked out if (await store.getKV(K)) return; await store.setKV(K, { started: Date.now() }); const done = [];
     for (const u of await store.allUsers()) { const c = cashOf(u), f = fairCash(u); if (c > f) { await cashAdj(u.id, f - c, 'Money made through the freelance and hustle glitch was removed. Your cash is back to a fair amount.'); done.push({ id: u.id, name: u.name, from: c, to: f }); } }
-    await store.setKV(K, { at: Date.now(), done }); if (K !== 'fix-money-1') await store.setKV('fix-money-1', { at: Date.now(), done }); if (done.length) console.log(K + ':', done.length, 'accounts reset');
+    await store.setKV(K, { at: Date.now(), done }); if (done.length) console.log(K + ':', done.length, 'accounts reset');
   } catch (e) { console.error('fix-money-1', e); }
 }, 4000).unref();
 
@@ -712,7 +714,7 @@ app.post('/api/admin/users/:id/money', admin(async (req, res) => withCash(int(re
 app.post('/api/admin/users/:id/kick', admin(async (req, res) => { const c = clients.get(int(req.params.id)); if (!c) return res.status(400).json({ error: 'That player is not online.' }); c.ws.close(4005, 'kicked'); res.json({ ok: true, msg: `${c.name} was disconnected.` }); }));
 app.get('/api/admin/money', admin(async (req, res) => {
   const l = (await store.allUsers()).map(u => { const st = jp(u.state) || {}, cash = cashOf(u), wallet = Math.max(0, Math.floor(+u.wallet || 0)); return { id: u.id, name: u.name, uname: u.uname, bg: START_N[st.start] || '', cash, wallet, total: cash + wallet, fair: fairCash(u), tech: Math.min(10, Math.floor((+st.code || 0) / 10)), hustle: Math.min(10, Math.floor((+st.hustle || 0) / 10)), banned: !!u.banned, online: clients.has(u.id) }; }).sort((a, b) => b.total - a.total);
-  res.json({ users: l, totalCash: l.reduce((a, x) => a + x.cash, 0), totalWallet: l.reduce((a, x) => a + x.wallet, 0), fix: await store.getKV('fix-money-1') });
+  res.json({ users: l, totalCash: l.reduce((a, x) => a + x.cash, 0), totalWallet: l.reduce((a, x) => a + x.wallet, 0), fixes: [await store.getKV('fix-money-1'), await store.getKV('fix-money-2')].filter(f => f && f.done) });
 }));
 app.post('/api/admin/users/:id/normalize', admin(async (req, res) => {
   const u = await store.userById(req.params.id); if (!u) return res.status(404).json({ error: 'Player not found.' });
@@ -916,6 +918,7 @@ wss.on('connection', async (ws, req) => {
   ws.on('message', raw => handle(raw));
   let u = null; try { u = await store.userById(readToken(new URL(req.url, 'http://x').searchParams.get('t'))); } catch (e) { console.error(e); }
   if (!u) { ws.close(4001, 'auth'); return; }
+  if (!(+new URL(req.url, 'http://x').searchParams.get('v') >= MIN_CLIENT)) { ws.close(4001, 'update'); return; } // an old game: its 'log in again' box reloads the page into the new one
   if (u.banned) { ws.close(4003, 'banned'); return; }
   clients.get(u.id)?.ws.close(4002, 'elsewhere');
   let rels = [], bl = []; try { rels = await store.rels(u.id); bl = await store.blocks(u.id); } catch (e) { console.error(e); ws.close(1011, 'server'); return; }

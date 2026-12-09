@@ -130,7 +130,7 @@ textarea{width:100%;min-height:80px;border:1px solid #d8ddd5;border-radius:10px;
       }
       if (t === 'money') {
         var mo = await api('money'), N = function (n) { return '₦' + Math.round(n).toLocaleString(); };
-        var fx = mo.fix && mo.fix.done ? '<p class="meta">Glitch clean-up on ' + when(mo.fix.at) + ': ' + mo.fix.done.length + ' account' + (mo.fix.done.length === 1 ? '' : 's') + ' brought back to a fair amount' + (mo.fix.done.length ? ' (' + mo.fix.done.slice(0, 12).map(function (d) { return esc(d.name) + ' ' + N(d.from) + ' → ' + N(d.to); }).join(', ') + (mo.fix.done.length > 12 ? '…' : '') + ')' : '') + '.</p>' : '';
+        var fx = (mo.fixes || []).map(function (f) { return '<p class="meta">Glitch clean-up on ' + when(f.at) + ': ' + f.done.length + ' account' + (f.done.length === 1 ? '' : 's') + ' brought back to a fair amount' + (f.done.length ? ' (' + f.done.map(function (d) { return esc(d.name) + ' ' + N(d.from) + ' → ' + N(d.to); }).join(', ') + ')' : '') + '.</p>'; }).join('');
         v.innerHTML = '<div class="panel"><h3>💰 Everyone\'s money</h3><p class="meta">Cash is the ₦ in their top bar (spent around campus). The DU Wallet is money they can send to friends. "Fair" is their background\'s starting money plus one Monday allowance plus ₦30,000; anyone above it is flagged. Fines come out of cash at once, then the wallet.</p>' +
           '<div class="kv"><div>Players<b>' + mo.users.length + '</b></div><div>All cash<b>' + N(mo.totalCash) + '</b></div><div>All wallets<b>' + N(mo.totalWallet) + '</b></div><div>Flagged<b>' + mo.users.filter(function (x) { return x.cash > x.fair; }).length + '</b></div></div>' + fx + '</div>' +
           '<div class="list">' + mo.users.map(function (x) {

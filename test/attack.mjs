@@ -6,6 +6,7 @@ const found = [];
 const hit = (sev, name, detail) => { found.push([sev, name, detail]); console.log(`  [${sev}] ${name} — ${detail}`); };
 const safe = (name) => console.log(`  [ok] ${name}`);
 async function api(p, { body, method, token, headers = {}, raw } = {}) {
+  if (p === 'api/state' && body && typeof body === 'object' && body.cv === undefined && !arguments[1].oldClient) body = { ...body, cv: 81 }; // the game sends its version with every save
   const r = await fetch(BASE + p, { method: method || (body !== undefined ? 'POST' : 'GET'), headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: 'Bearer ' + token } : {}), ...headers }, body: raw !== undefined ? raw : (body !== undefined ? JSON.stringify(body) : undefined) });
   let j = null; try { j = await r.json(); } catch { }
   return { s: r.status, j: j || {} };
@@ -20,7 +21,7 @@ async function mkuser(o = {}) {
 }
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 function sock(token) {
-  return new Promise(res => { const ws = new WebSocket(`${WSB}ws?t=${encodeURIComponent(token)}`); const got = []; ws.on('message', d => got.push(JSON.parse(d))); ws.on('error', () => { }); ws.on('open', () => res({ ws, got, send: m => ws.send(JSON.stringify(m)), close: () => ws.close() })); ws.on('close', () => res({ ws, got, closed: true, send: () => { }, close: () => { } })); });
+  return new Promise(res => { const ws = new WebSocket(`${WSB}ws?t=${encodeURIComponent(token)}&v=81`); const got = []; ws.on('message', d => got.push(JSON.parse(d))); ws.on('error', () => { }); ws.on('open', () => res({ ws, got, send: m => ws.send(JSON.stringify(m)), close: () => ws.close() })); ws.on('close', () => res({ ws, got, closed: true, send: () => { }, close: () => { } })); });
 }
 
 console.log('\n=== DU Life penetration test ===\n');
