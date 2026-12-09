@@ -229,10 +229,10 @@ export function createPad(G) {
       <div class="ct"><span>DU WALLET</span><span>Send &amp; receive</span></div>
       <b class="bal">${G.offline ? 'Online only' : wallet == null ? '…' : naira(wallet)}</b>
       <div class="cf"><span>${esc(G.acct.name)}</span><span>Spending cash <b>${naira(S.money)}</b></span></div></div>
-      <p class="empty">Your Wallet is money you can send to friends. It fills up with a weekly credit and with money people send you. Cash it out to spend around campus, or top it up from your spending cash to send more.</p>
+      <p class="empty">Your Wallet is money you can send to friends. It holds what you top up from your cash and what people send you (there is no free weekly credit). Cash it out to spend around campus, or top it up from your spending cash to send more.</p>
       <div class="two"><button class="btn" type="button" id="pSend">${ic('send', 'tiny')} Send to a friend</button><button class="btn alt" type="button" id="pCash">Cash out to spend</button></div>
       <button class="btn alt wide" type="button" id="pTop" style="margin-top:8px">Top up from cash</button>
-      <div class="info"><div><span>Weekly credit</span><b>${naira(G.walletStipend())}</b><small>Added every week, automatically</small></div><div><span>Spending cash</span><b>${naira(S.money)}</b><small>Allowance &amp; what you earn on campus</small></div></div>
+      <div class="info"><div><span>Hustles</span><b>1 a day</b><small>Pick your best one each campus day</small></div><div><span>Spending cash</span><b>${naira(S.money)}</b><small>Allowance &amp; what you earn on campus</small></div></div>
       <h3 class="sec">Activity</h3>
       <div class="txl">${(S.tx || []).length ? (S.tx || []).slice(0, 25).map(t => `<div class="tx"><div><b>${esc(t.t)}</b><span>${esc(t.w)}</span></div><em class="${t.a >= 0 ? 'in' : 'out'}">${t.a >= 0 ? '+' : '−'}${naira(Math.abs(t.a))}</em></div>`).join('') : '<p class="empty">No activity yet.</p>'}</div>`);
     if (wallet == null && !G.offline) loadWallet().then(() => { if (app === 'bank' && !sub) bankApp(); });
@@ -413,9 +413,8 @@ export function createPad(G) {
   /* ---------- Hustle: every way to make money, and where ---------- */
   const JOBS = [
     { t: 'Weekly allowance', w: 'Automatic, every Monday', pay: () => naira(G.sim.allow()) + ' / week', note: 'Spending cash from home.' },
-    { t: 'DU Wallet credit', w: 'Automatic, every week', pay: () => naira(G.walletStipend()) + ' / week', note: 'Send it to friends or cash it out.' },
     { t: 'Tutor junior students', w: 'University Library', go: 'library', pay: () => '₦3,500', note: 'Needs knowledge 45+.' },
-    { t: 'Freelance web gig', w: 'ICT Centre', go: 'ict', pay: () => '₦6,000+', note: 'Needs Tech level 3. Learn to code there first.' },
+    { t: 'Freelance web gig', w: 'ICT Centre', go: 'ict', pay: () => '₦5,000+', note: 'Needs Tech level 3. Up to 3 a week.' },
     { t: 'Perform at talent night', w: 'Auditorium', go: 'auditorium', pay: () => '₦5,000+', note: 'Saturdays 6pm to 10pm. Needs Dancing level 3.' },
     { t: 'Bursary student assistant', w: 'Senate Building', go: 'senate', pay: () => '₦4,500', note: 'Weekdays, 8am to 3pm.' },
     { t: 'Kitchen part-time', w: 'University Cafeteria', go: 'caf', pay: () => '₦3,000', note: 'Evenings, 5pm to 9pm. Free food after.' },
@@ -427,7 +426,7 @@ export function createPad(G) {
     { t: 'Call home', w: 'Senate Building, Records', go: 'senate', pay: () => 'Luck', note: 'Once a week. Parents may send money.' }
   ];
   function earnApp() {
-    shell('Hustle', `<p class="empty">Ways to make money on campus. Tap Go to walk there.</p>
+    shell('Hustle', `<p class="empty">Ways to make money on campus. You can do <b>one hustle a campus day</b>${G.S.hdone && G.S.hdone._d === G.S.day ? ' (done for today, come back tomorrow)' : ''}. Tap Go to walk there.</p>
       <div class="txl">${JOBS.map((j, i) => `<div class="tx"><div><b>${esc(typeof j.t === 'function' ? j.t() : j.t)}</b><span>${esc(j.w)} · ${esc(j.note)}</span></div><div style="display:grid;justify-items:end;gap:5px"><em class="in">${esc(j.pay())}</em>${j.go ? `<button class="btn sm" type="button" data-go="${i}">Go</button>` : ''}</div></div>`).join('')}</div>`);
     document.querySelectorAll('#padB [data-go]').forEach(b => b.onclick = () => { const j = JOBS[+b.dataset.go]; close(); G.goTo(j.go); });
   }

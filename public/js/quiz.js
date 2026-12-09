@@ -1,0 +1,92 @@
+// Course notes and the questions on them. Players read a note, then answer questions about it.
+// The same questions turn up in surprise (impromptu) tests in lectures and in the mid-semester test,
+// so reading notes in the library pays off. a = the index of the right option.
+export const NOTES = [
+  { id: 'comp', c: 'Introduction to Computing', t: 'A computer is an electronic device that accepts data (input), processes it, stores it and gives out information (output). The Central Processing Unit (CPU) is the brain of the computer. It has the Arithmetic Logic Unit (ALU), which does calculations and comparisons, and the Control Unit, which directs all operations. RAM is volatile memory: whatever is in it is lost when the power goes off. ROM keeps its contents without power. One byte is made of 8 bits.',
+    q: [['Which part of the CPU does calculations and comparisons?', ['Control Unit', 'Arithmetic Logic Unit (ALU)', 'RAM', 'Hard disk'], 1],
+      ['What happens to the contents of RAM when the power goes off?', ['They are saved to ROM', 'They stay the same', 'They are lost', 'They are printed'], 2],
+      ['How many bits make one byte?', ['4', '16', '2', '8'], 3],
+      ['What does the Control Unit do?', ['Directs all operations of the computer', 'Stores files for ever', 'Prints documents', 'Cools the processor'], 0]] },
+  { id: 'num', c: 'Number Systems', t: 'The binary number system uses base 2, with only the digits 0 and 1. The decimal system we use every day is base 10. Octal is base 8, and hexadecimal is base 16, which uses the digits 0 to 9 and the letters A to F (A is 10 and F is 15). For example, 1010 in binary equals 10 in decimal, and 11 in binary equals 3.',
+    q: [['What base is the binary number system?', ['Base 10', 'Base 2', 'Base 8', 'Base 16'], 1],
+      ['What is 1010 in binary, written in decimal?', ['10', '8', '12', '1010'], 0],
+      ['In hexadecimal, what value is F?', ['10', '16', '14', '15'], 3],
+      ['Which system is base 8?', ['Decimal', 'Hexadecimal', 'Octal', 'Binary'], 2]] },
+  { id: 'net', c: 'Computer Networks', t: 'A LAN (Local Area Network) connects computers in a small area, like a hostel, an office or a computer lab. A WAN (Wide Area Network) covers a large area; the internet is the biggest WAN. An IP address identifies a device on a network. HTTP is the protocol used to load web pages, and HTTPS is the secure version that encrypts the data. A router forwards data from one network to another.',
+    q: [['Which network covers a small area like a computer lab?', ['WAN', 'LAN', 'The internet', 'HTTP'], 1],
+      ['What identifies a device on a network?', ['Its IP address', 'Its screen size', 'Its keyboard', 'Its password'], 0],
+      ['What is the difference between HTTPS and HTTP?', ['HTTPS is slower and older', 'HTTPS only works offline', 'HTTPS encrypts the data', 'There is no difference'], 2],
+      ['Which device forwards data from one network to another?', ['Monitor', 'Printer', 'Scanner', 'Router'], 3]] },
+  { id: 'db', c: 'Database Systems', t: 'A database is an organised collection of data. In a relational database, data is kept in tables made of rows (records) and columns (fields). A primary key is a column whose value is different for every row, so it identifies each record. SQL is the language used to work with relational databases: SELECT reads data, INSERT adds new rows, UPDATE changes rows and DELETE removes them.',
+    q: [['In a relational database, data is stored in…', ['Folders', 'Tables of rows and columns', 'Images', 'Emails'], 1],
+      ['What does a primary key do?', ['Uniquely identifies each row', 'Locks the database', 'Encrypts passwords', 'Deletes old data'], 0],
+      ['Which SQL command adds new rows?', ['SELECT', 'DELETE', 'INSERT', 'UPDATE'], 2],
+      ['Which SQL command reads data?', ['INSERT', 'UPDATE', 'DROP', 'SELECT'], 3]] },
+  { id: 'prog', c: 'Introduction to Programming', t: 'An algorithm is a step-by-step set of instructions for solving a problem. A variable is a named place where a program stores a value. A loop repeats a set of instructions, while an if statement makes a decision. A bug is an error in a program, and debugging is finding and fixing it. In a flowchart, an oval shows the start or end, a diamond shows a decision and a rectangle shows a process.',
+    q: [['What is an algorithm?', ['A type of computer virus', 'A step-by-step set of instructions to solve a problem', 'A programming language', 'A computer screen'], 1],
+      ['Which flowchart shape shows a decision?', ['Oval', 'Rectangle', 'Diamond', 'Circle'], 2],
+      ['What does a loop do?', ['Repeats instructions', 'Ends the program', 'Stores one value', 'Draws a flowchart'], 0],
+      ['What is debugging?', ['Writing a new program', 'Buying a computer', 'Deleting all files', 'Finding and fixing errors in a program'], 3]] },
+  { id: 'eco', c: 'Principles of Economics', t: 'Economics studies how people use scarce resources to satisfy unlimited wants. Opportunity cost is the next best alternative given up when a choice is made. The law of demand says that when the price of a good rises, the quantity demanded usually falls. Inflation is a general rise in prices over time, which means money buys less. The Central Bank of Nigeria (CBN) is the central bank of the country.',
+    q: [['What is opportunity cost?', ['The price of a product', 'The next best alternative given up when you choose', 'A tax on goods', 'The cost of transport'], 1],
+      ['By the law of demand, when price rises, quantity demanded usually…', ['Rises', 'Falls', 'Stays the same', 'Doubles'], 1],
+      ['What is inflation?', ['A general rise in prices over time', 'A fall in population', 'A rise in exports', 'A new bank note'], 0],
+      ['What is the central bank of Nigeria?', ['First Bank', 'NDIC', 'Central Bank of Nigeria (CBN)', 'NNPC'], 2]] },
+  { id: 'acc', c: 'Principles of Accounting', t: 'The accounting equation is Assets = Liabilities + Owner\'s Equity. Assets are what a business owns, such as cash and equipment. Liabilities are what it owes, such as loans. In double-entry bookkeeping every transaction is recorded twice: once as a debit and once as a credit. A trial balance is prepared to check that total debits equal total credits.',
+    q: [['What is the accounting equation?', ['Assets = Liabilities + Owner\'s Equity', 'Profit = Sales × 2', 'Assets = Liabilities − Cash', 'Debit = Credit + Tax'], 0],
+      ['What are liabilities?', ['What a business owns', 'What a business owes', 'The owner\'s salary', 'Sales for the year'], 1],
+      ['In double-entry bookkeeping, each transaction is recorded…', ['Once', 'Three times', 'Twice, as a debit and a credit', 'Only at the end of the year'], 2],
+      ['What does a trial balance check?', ['That the bank is open', 'That staff came to work', 'That prices are fair', 'That total debits equal total credits'], 3]] },
+  { id: 'cell', c: 'General Biology', t: 'The cell is the basic unit of life. The nucleus holds the genetic material (DNA) and controls the activities of the cell. Mitochondria release energy through respiration, so they are called the powerhouse of the cell. Plant cells have a cell wall and chloroplasts, which animal cells do not have. Photosynthesis takes place in the chloroplasts.',
+    q: [['Which part of the cell is called its powerhouse?', ['Nucleus', 'Cell wall', 'Mitochondria', 'Chloroplast'], 2],
+      ['What does the nucleus hold?', ['The genetic material (DNA)', 'Water only', 'Sugar', 'Chlorophyll'], 0],
+      ['Which of these do plant cells have but animal cells do not?', ['A nucleus', 'Cell wall and chloroplasts', 'Mitochondria', 'DNA'], 1],
+      ['Where does photosynthesis take place?', ['In the nucleus', 'In the mitochondria', 'In the blood', 'In the chloroplasts'], 3]] },
+  { id: 'body', c: 'Human Anatomy and Physiology', t: 'The heart pumps blood round the body. Arteries carry blood away from the heart, and veins carry blood back to it. Red blood cells carry oxygen using haemoglobin, white blood cells fight infection, and platelets help the blood to clot. A normal resting heart rate for an adult is about 60 to 100 beats per minute.',
+    q: [['Which blood vessels carry blood away from the heart?', ['Veins', 'Arteries', 'Nerves', 'Tendons'], 1],
+      ['What do white blood cells do?', ['Carry oxygen', 'Help blood to clot', 'Fight infection', 'Pump blood'], 2],
+      ['What carries oxygen in red blood cells?', ['Haemoglobin', 'Insulin', 'Platelets', 'Plasma'], 0],
+      ['What is a normal adult resting heart rate?', ['10 to 20 beats per minute', '200 to 250 beats per minute', '150 to 180 beats per minute', 'About 60 to 100 beats per minute'], 3]] },
+  { id: 'eng', c: 'Use of English', t: 'A complete sentence needs a subject and a verb. A noun names a person, place or thing. A verb shows an action or a state of being. An adjective describes a noun, and an adverb describes a verb, often telling how something was done, like "quickly". A good paragraph develops one main idea, which is usually stated in its topic sentence.',
+    q: [['What does a complete sentence need?', ['A subject and a verb', 'Only an adjective', 'Three nouns', 'A question mark'], 0],
+      ['What does an adjective describe?', ['A verb', 'A noun', 'A paragraph', 'A full stop'], 1],
+      ['In "She ran quickly", what is "quickly"?', ['A noun', 'A verb', 'An adverb', 'An adjective'], 2],
+      ['Where is the main idea of a paragraph usually stated?', ['In the title page', 'In the last word', 'In a footnote', 'In the topic sentence'], 3]] },
+  { id: 'nig', c: 'Nigerian Peoples and Culture', t: 'Lord Lugard joined the Northern and Southern Protectorates in 1914 to form Nigeria. Nigeria became independent from Britain on 1 October 1960 and became a republic in 1963. The country has 36 states and the Federal Capital Territory. Abuja replaced Lagos as the capital in 1991. Ibadan is the capital of Oyo State.',
+    q: [['When did Nigeria become independent?', ['1 October 1960', '1 January 1914', '12 June 1993', '29 May 1999'], 0],
+      ['Who joined the Northern and Southern Protectorates in 1914?', ['Herbert Macaulay', 'Lord Lugard', 'Nnamdi Azikiwe', 'Queen Elizabeth'], 1],
+      ['How many states does Nigeria have?', ['30', '19', '36', '37'], 2],
+      ['Which city replaced Lagos as the capital in 1991?', ['Ibadan', 'Kano', 'Enugu', 'Abuja'], 3]] },
+  { id: 'stat', c: 'Introductory Statistics', t: 'The mean is the sum of the values divided by how many values there are. The median is the middle value when the data is arranged in order. The mode is the value that appears most often. The range is the highest value minus the lowest value. For the data 2, 4, 4, 6, 9: the mean is 5, the median is 4, the mode is 4 and the range is 7.',
+    q: [['What is the mode of a set of data?', ['The middle value', 'The value that appears most often', 'The highest value', 'The average'], 1],
+      ['For 2, 4, 4, 6, 9, what is the mean?', ['5', '4', '6', '25'], 0],
+      ['How is the range found?', ['Add all values', 'Count the values', 'Highest value minus lowest value', 'Divide by two'], 2],
+      ['What is the median?', ['The most common value', 'The sum of values', 'The lowest value', 'The middle value when the data is in order'], 3]] },
+  { id: 'phy', c: 'General Physics', t: 'Speed is distance divided by time. The SI unit of force is the newton (N), the unit of energy is the joule (J) and the unit of power is the watt (W). Newton\'s first law says that an object stays at rest, or keeps moving in a straight line at a constant speed, unless a force acts on it. Near the earth\'s surface, the acceleration due to gravity is about 9.8 m/s².',
+    q: [['What is the SI unit of force?', ['Joule', 'Watt', 'Newton', 'Metre'], 2],
+      ['How is speed calculated?', ['Distance divided by time', 'Time divided by distance', 'Force times mass', 'Energy times power'], 0],
+      ['What is the acceleration due to gravity near the earth\'s surface?', ['1 m/s²', 'About 9.8 m/s²', '100 m/s²', '0 m/s²'], 1],
+      ['What is the SI unit of power?', ['Newton', 'Joule', 'Kilogram', 'Watt'], 3]] },
+  { id: 'cyb', c: 'Introduction to Cyber Security', t: 'Phishing is a trick to make people give away passwords or card details, often through fake emails, messages or websites. A strong password is long and mixes letters, numbers and symbols. Two-factor authentication adds a second check, such as a code sent to your phone. Malware is software made to harm a computer, and ransomware is malware that locks your files and demands payment to unlock them.',
+    q: [['What is phishing?', ['A type of keyboard', 'A trick to make people give away passwords or card details', 'A way to speed up the internet', 'A backup method'], 1],
+      ['What makes a password strong?', ['Being short and simple', 'Using your name', 'Being long and mixing letters, numbers and symbols', 'Using 123456'], 2],
+      ['What does ransomware do?', ['Locks your files and demands payment', 'Cleans your computer', 'Charges your phone', 'Speeds up downloads'], 0],
+      ['What does two-factor authentication add?', ['A bigger screen', 'A free password', 'A faster login', 'A second check, like a code sent to your phone'], 3]] },
+  { id: 'sen', c: 'Software Engineering', t: 'The software development life cycle (SDLC) has these stages: requirements, design, implementation (coding), testing, deployment and maintenance. The waterfall model goes through the stages one after another. The agile approach works in short cycles called sprints and welcomes change. Version control systems such as Git keep the history of every change made to the code.',
+    q: [['Which approach works in short cycles called sprints?', ['Waterfall', 'Agile', 'Maintenance', 'Deployment'], 1],
+      ['What does a version control system like Git keep?', ['The history of changes to the code', 'Your bank details', 'The office keys', 'Printed reports'], 0],
+      ['How does the waterfall model move through the stages?', ['All at the same time', 'Randomly', 'One after another', 'Backwards'], 2],
+      ['Which stage comes right after coding (implementation)?', ['Requirements', 'Design', 'Maintenance', 'Testing'], 3]] }
+];
+// the notes that fit a department best come first
+const DEPT_NOTES = { CSC: ['comp', 'num', 'prog', 'db', 'net'], SEN: ['sen', 'prog', 'db', 'comp'], CYB: ['cyb', 'net', 'comp', 'num'], MCB: ['cell', 'body', 'stat'], BCH: ['cell', 'body', 'phy'], ICH: ['phy', 'stat', 'cell'], ACC: ['acc', 'eco', 'stat'], ECO: ['eco', 'stat'], BUS: ['eco', 'acc', 'eng'], CSS: ['nig', 'eng', 'stat'], MAC: ['eng', 'nig'], IRP: ['nig', 'eco', 'eng'], NSC: ['body', 'cell'], MLS: ['cell', 'body', 'stat'], PUH: ['body', 'stat', 'cell'] };
+const shuffle = a => { const b = a.slice(); for (let i = b.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [b[i], b[j]] = [b[j], b[i]]; } return b; };
+// a question with its options shuffled (the right answer moves with them)
+const mixQ = ([q, o, a]) => { const idx = shuffle(o.map((_, i) => i)); return { q, o: idx.map(i => o[i]), a: idx.indexOf(a) }; };
+export function pickNote(dept, avoid = []) {
+  const pref = (DEPT_NOTES[dept] || []).filter(id => !avoid.includes(id)), pool = Math.random() < 0.6 && pref.length ? pref : NOTES.map(n => n.id).filter(id => !avoid.includes(id));
+  const id = pool[Math.floor(Math.random() * pool.length)] || NOTES[0].id; return NOTES.find(n => n.id === id);
+}
+export const noteQs = (note, n = 4) => shuffle(note.q).slice(0, n).map(mixQ);
+// n questions from different notes (surprise tests and the mid-semester test)
+export function mixedQs(dept, n = 3) { const used = [], out = []; for (let i = 0; i < n; i++) { const nt = pickNote(dept, used); used.push(nt.id); out.push(mixQ(nt.q[Math.floor(Math.random() * nt.q.length)])); } return out; }

@@ -18,7 +18,7 @@ const freshIp = () => `10.0.${Math.floor(ipN / 250)}.${(ipN++ % 250) + 1}`;
 
 function ok(cond, name, extra = '') { if (cond) { pass++; } else { fail++; fails.push(name + (extra ? ` -> ${extra}` : '')); console.log('  FAIL', name, extra); } }
 async function req(p, { body, method, token, headers = {}, ip } = {}) {
-  if (p === 'api/state' && body && typeof body === 'object' && body.cv === undefined && !arguments[1].oldClient) body = { ...body, cv: 81 }; // the game sends its version with every save
+  if (p === 'api/state' && body && typeof body === 'object' && body.cv === undefined && !arguments[1].oldClient) body = { ...body, cv: 82 }; // the game sends its version with every save
   const r = await fetch(BASE + p, { method: method || (body !== undefined ? 'POST' : 'GET'), headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': ip || freshIp(), ...(token ? { Authorization: 'Bearer ' + token } : {}), ...headers }, body: body !== undefined ? (typeof body === 'string' ? body : JSON.stringify(body)) : undefined });
   let j = null; try { j = await r.json(); } catch { }
   return { s: r.status, j: j || {}, h: r.headers };
@@ -35,7 +35,7 @@ async function user(o = {}) {
 }
 function sock(token) {
   return new Promise((res) => {
-    const ws = new WebSocket(`ws://localhost:${PORT}/ws?t=${encodeURIComponent(token || '')}&v=81`);
+    const ws = new WebSocket(`ws://localhost:${PORT}/ws?t=${encodeURIComponent(token || '')}&v=82`);
     const got = []; const waiters = [];
     ws.on('message', d => { const m = JSON.parse(d); got.push(m); waiters.forEach(w => w()); });
     ws.on('close', (code) => { ws.closedCode = code; waiters.forEach(w => w()); });
@@ -496,14 +496,41 @@ async function main() {
     const wb = await sock(B1.token); await wb.wait(m => m.t === 'hello');
     wa.send({ t: 'join', scene: 'campus', x: 0, z: 0 }); wb.send({ t: 'join', scene: 'campus', x: 3, z: 3 }); await sleep(200);
     r = await req('api/admin/assembly', { headers: ah, body: { text: '' } }); ok(r.s === 400, 'N an assembly needs a reason');
-    r = await req('api/admin/assembly', { headers: ah, body: { text: 'Important: exam timetable changes', minutes: 1, fine: 500 } }); ok(r.s === 200, 'P admin calls an emergency assembly', JSON.stringify(r.j));
+    r = await req('api/admin/assembly', { headers: ah, body: { text: 'Important: exam timetable changes', minutes: 1, fine: 500, reward: 700 } }); ok(r.s === 200, 'P admin calls an emergency assembly', JSON.stringify(r.j));
     r = await req('api/admin/assembly', { headers: ah, body: { text: 'again' } }); ok(r.s === 400, 'N only one assembly at a time');
     ok(!!(await wa.wait(m => m.t === 'notice' && m.kind === 'assembly')), 'P online players are called to the Auditorium');
     r = await req('api/assembly', { token: A1.token }); ok(r.j.on && !r.j.on.here, 'P a player can check the assembly is on');
     wa.send({ t: 'join', scene: 'b:auditorium', x: 0, z: 0 });
     ok(!!(await wa.wait(m => m.t === 'notice' && m.kind === 'assemblyIn' && /exam timetable/.test(m.text))), 'P arriving marks you present and shows the message');
     ok(!!(await wb.wait(m => m.t === 'notice' && m.kind === 'assemblyMissed', 15000)), 'N a player who did not come is punished when time is up');
-    ok(!!(await wa.wait(m => m.t === 'notice' && m.kind === 'assemblyDone', 5000)), 'P whoever came is thanked');
+    ok(!!(await wa.wait(m => m.t === 'notice' && m.kind === 'assemblyDone' && m.reward === 700, 5000)), 'P whoever came is thanked');
+    ok(!!(await wa.wait(m => m.t === 'cash' && m.d === 700 && /assembly/.test(m.why), 3000)), 'P whoever came gets the assembly reward in cash');
+    ok(!wb.got.some(m => m.t === 'cash' && /assembly/.test(m.why || '')), 'N the absent player gets no reward');
+    // announcement tasks with rewards
+    r = await req('api/admin/announce', { headers: ah, body: { text: 'Task!', task: { kind: 'go', place: 'library', reward: 0 } } }); ok(r.s === 400, 'N a task needs a reward of at least ₦100');
+    r = await req('api/admin/announce', { headers: ah, body: { text: 'Task!', task: { kind: 'go', place: 'moon', reward: 500 } } }); ok(r.s === 400, 'N a go-task needs a real place');
+    r = await req('api/admin/announce', { headers: ah, body: { text: 'Quiz!', task: { kind: 'quiz', q: 'What?', ans: '', reward: 500 } } }); ok(r.s === 400, 'N a question needs a right answer');
+    r = await req('api/admin/announce', { headers: ah, body: { text: 'First to the library wins', task: { kind: 'go', place: 'library', reward: 1500, slots: 1, hours: 1 } } }); ok(r.s === 200 && /1,500/.test(r.j.msg), 'P admin sends an announcement with a go-task and a reward', r.j.msg);
+    const goN = await wa.wait(m => m.t === 'notice' && m.kind === 'announce' && m.task?.kind === 'go'); ok(goN && goN.task.placeName === 'University Library' && goN.task.open && goN.task.left === 1, 'P players see the task and reward live', JSON.stringify(goN?.task));
+    wa.send({ t: 'join', scene: 'b:library', x: 0, z: 0 });
+    ok(!!(await wa.wait(m => m.t === 'cash' && m.d === 1500 && /Reward/.test(m.why), 3000)), 'P going there pays the reward into cash');
+    const wc = await sock(C1.token); await wc.wait(m => m.t === 'hello'); wc.send({ t: 'join', scene: 'b:library', x: 1, z: 1 }); await sleep(500);
+    ok(!wc.got.some(m => m.t === 'cash'), 'N once all the rewards are won, nobody else is paid');
+    wa.send({ t: 'join', scene: 'campus', x: 0, z: 0 }); await sleep(100); wa.send({ t: 'join', scene: 'b:library', x: 0, z: 0 }); await sleep(400);
+    ok(wa.got.filter(m => m.t === 'cash' && /Library/.test(m.why || '')).length === 1, 'N the same player is never paid twice');
+    r = await req('api/admin/announce', { headers: ah, body: { text: 'Quiz time', task: { kind: 'quiz', q: 'Capital of Oyo State?', ans: 'Ibadan, Ibadan city', reward: 2000, slots: 0, hours: 1 } } }); ok(r.s === 200, 'P admin sends a question with a reward');
+    const qz = (await req('api/announce', { token: C1.token })).j.list.find(a => a.task?.kind === 'quiz'); ok(qz && qz.task.q === 'Capital of Oyo State?' && !JSON.stringify(qz).toLowerCase().includes('ibadan'), 'N players never see the answer');
+    r = await req(`api/announce/${qz.id}/answer`, { token: C1.token, body: { answer: 'Lagos' } }); ok(r.s === 400 && /Wrong/.test(r.j.error), 'N a wrong answer pays nothing', r.j.error);
+    await req('api/state', { token: C1.token, method: 'PUT', body: { state: { start: 'avg', money: 3000 } } });
+    const c0 = (await req('api/me', { token: C1.token })).j.state?.money || 0;
+    r = await req(`api/announce/${qz.id}/answer`, { token: C1.token, body: { answer: '  IBADAN! ' } }); ok(r.s === 200 && r.j.reward === 2000, 'P the right answer (any case or spacing) pays the reward', JSON.stringify(r.j));
+    ok(((await req('api/me', { token: C1.token })).j.state?.money || 0) === c0 + 2000, 'P the reward lands in cash at once');
+    r = await req(`api/announce/${qz.id}/answer`, { token: C1.token, body: { answer: 'Ibadan' } }); ok(r.s === 400 && /already/.test(r.j.error), 'N cannot win the same question twice');
+    for (const a of ['a', 'b', 'c']) await req(`api/announce/${qz.id}/answer`, { token: A1.token, body: { answer: a } });
+    r = await req(`api/announce/${qz.id}/answer`, { token: A1.token, body: { answer: 'Ibadan' } }); ok(r.s === 400 && /3 tries/.test(r.j.error), 'N only 3 tries per question');
+    r = await req(`api/announce/${qz.id}/answer`, { body: { answer: 'Ibadan' } }); ok(r.s === 401, 'N answering needs to be logged in');
+    r = await req('api/admin/announce', { headers: ah }); ok(r.s === 200 && r.j.list.some(a => a.task?.kind === 'go' && a.task.winners.includes(A1.name)) && r.j.list.some(a => a.task?.kind === 'quiz' && a.task.winners.includes(C1.name)), 'P admin sees who won each task');
+    wc.close();
     r = await req('api/me', { token: B1.token }); ok(/emergency assembly/.test(r.j.user?.sdc || ''), 'N the absent player is summoned to the SDC');
     r = await req('api/me', { token: A1.token }); ok(!/emergency assembly/.test(r.j.user?.sdc || ''), 'P the player who came is not summoned');
     r = await req('api/admin/assembly', { headers: ah }); ok(r.j.last?.present === 1 && r.j.last.absent.includes(B1.name), 'P admin sees who came and who did not', JSON.stringify(r.j.last));
@@ -548,13 +575,12 @@ async function main() {
     r = await req('api/wallet/topup', { token: M2.token, body: { amount: 30000 } }); ok(r.s === 400 && /only have/.test(r.j.error), 'N cannot top up more cash than you have');
     r = await req('api/wallet/cashout', { token: M2.token, body: { amount: 5000 } }); ok(r.s === 200 && r.j.cash === 25000, 'P cash out moves wallet money into cash on the server', JSON.stringify(r.j));
     r = await req('api/state', { token: M2.token, method: 'PUT', body: { state: { start: 'big', money: 25000, adjV: r.j.v } } }); ok(!r.j.fix, 'P after a cash-out the next save matches');
-    // money list + reset to fair
+    // money list (no "reset to fair" any more)
     await req('api/state', { token: M1.token, method: 'PUT', body: { state: { start: 'hus', money: 0, adjV: 99 } } });
     r = await req('api/admin/money'); ok(r.s === 403, 'N the money list needs the admin key');
-    r = await req('api/admin/money', { headers: ah }); ok(r.s === 200 && r.j.users.length > 3 && r.j.users[0].total >= r.j.users[r.j.users.length - 1].total && 'fair' in r.j.users[0], 'P admin sees everyone\'s money, richest first');
-    const M3 = await user({ name: 'Money Mide' }); await req('api/state', { token: M3.token, method: 'PUT', body: { state: { start: 'hus', money: 900000 } } });
-    r = await req(`api/admin/users/${M3.id}/normalize`, { headers: ah, body: {} }); ok(r.s === 200 && (await req('api/me', { token: M3.token })).j.state.money === 48000, 'P reset to fair brings inflated cash back down', r.j.msg);
-    r = await req(`api/admin/users/${M3.id}/normalize`, { headers: ah, body: {} }); ok(r.s === 400, 'N a fair account is not reset');
+    r = await req('api/admin/money', { headers: ah }); ok(r.s === 200 && r.j.users.length > 3 && r.j.users[0].total >= r.j.users[r.j.users.length - 1].total && !('fair' in r.j.users[0]) && !('fixes' in r.j), 'P admin sees everyone\'s money, richest first (no fair column, no clean-up notes)');
+    r = await req(`api/admin/users/${M1.id}/normalize`, { headers: ah, body: {} }); ok(r.s === 404, 'N the reset-to-fair button is gone');
+    { const W9 = await user({ name: 'Wallet Wale' }), b0 = (await req('api/wallet', { token: W9.token })).j.balance; ok(b0 === 5000 && (await req('api/wallet', { token: W9.token })).j.stipend === 0, 'N no automatic weekly wallet credit'); }
     wm.close();
   }
 

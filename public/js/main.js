@@ -4,13 +4,14 @@ import { HALLS, DEPTS, FACULTIES, SKINS, HAIR_M, HAIR_F, TOPS, LEVELS, ROOMS, RO
 import { buildCampus, BUILDINGS, ZONES, BOUNDS, NODES, EDGES, drawMinimap } from './world.js';
 import { buildInterior } from './interiors.js';
 import { createAvatar } from './avatar.js';
+import { NOTES, pickNote, noteQs, mixedQs } from './quiz.js';
 import { createSim, freshState, STARTS, PALS, naira, DAYS, SEMS, clock, cls, clamp, SKILLS, lvl, DCH, WCH, INV, ACH } from './sim.js';
 import { RoomEnvironment } from '../vendor/RoomEnvironment.js';
 import { createAmbience } from './ambience.js';
 import { createNet, CLIENT_VER } from './net.js';
 import { createPad } from './pad.js';
 import { match } from './matches.js';
-import { MENUS, plevel, xpFor, mins, secsOf, fillSecs, hourOf, gameMs, SPEED } from './sim.js';
+import { MENUS, plevel, xpFor, mins, secsOf, fillSecs, hourOf, gameMs, realMs, SPEED } from './sim.js';
 
 // Vercel Web Analytics only exists on the Vercel site; elsewhere (Render, localhost) its script would 404.
 if (/\.vercel\.app$/.test(location.hostname)) inject();
@@ -436,13 +437,33 @@ function updateTop() {
 }
 // the big green button: one tap to go where you should be next
 const refreshWallet = () => { if (!offline) net.api('wallet').then(r => pad.setWallet?.(r.balance), () => { }); };
+// an announcement, with its task (go somewhere or answer a question) and the reward
+function annView(a) {
+  const t = a.task, when = new Date(a.ts).toLocaleString('en-NG', { weekday: 'short', hour: 'numeric', minute: '2-digit' });
+  let h = `<p style="white-space:pre-line;border-left:3px solid var(--y);padding-left:10px">${esc(a.text)}<br><small style="color:#777">${when}</small></p>`;
+  if (t) {
+    const rw = `₦${(+t.reward).toLocaleString()}`, slots = t.slots ? ` · ${t.left} of ${t.slots} rewards left` : '';
+    h += `<div class="task" data-ann="${a.id}" style="background:#fff7df;border:1px solid #f1d27a;border-radius:12px;padding:10px 12px;margin:-4px 0 12px"><b>🎁 Task · ${rw}</b><small style="display:block;color:#7a6020">${t.done ? 'Done. The reward is in your cash.' : !t.open ? 'This task has ended.' : t.kind === 'go' ? `Go to the ${esc(t.placeName)}.${slots}` : `Answer correctly (3 tries).${slots}`}</small>`;
+    if (!t.done && t.open && t.kind === 'quiz') h += `<p style="margin:8px 0 6px;font-weight:700">${esc(t.q)}</p><div style="display:flex;gap:6px"><input data-ans placeholder="Your answer" maxlength="80" style="flex:1;min-width:0;padding:9px 10px;border-radius:10px;border:1px solid #d9c58a;font:inherit"><button class="btn" type="button" data-send>Answer</button></div>`;
+    if (!t.done && t.open && t.kind === 'go') h += `<button class="btn alt" type="button" data-goann="${esc(t.place)}" style="margin-top:8px">Take me there</button>`;
+    h += '</div>';
+  }
+  return h;
+}
+function annWire() {
+  document.querySelectorAll('#mcard [data-ann]').forEach(box => {
+    const id = +box.dataset.ann, inp = box.querySelector('[data-ans]'), btn = box.querySelector('[data-send]'), go = box.querySelector('[data-goann]');
+    if (go) go.onclick = () => { const d = campus.doors.find(x => x.id === go.dataset.goann); $('#mcard [data-c]')?.click(); if (d) setTimeout(() => { if (busy) { stopAct = true; queued = null; } goTowards(d); }, 300); };
+    if (btn) { const send = async () => { const v = inp.value.trim(); if (!v) return; btn.disabled = true; try { const r = await net.api(`announce/${id}/answer`, { answer: v }); box.innerHTML = `<b>🎉 Correct!</b><small style="display:block;color:#7a6020">₦${(+r.reward).toLocaleString()} has been added to your cash.</small>`; } catch (e) { toast(e.message, 'bad'); btn.disabled = false; inp.select(); } }; btn.onclick = send; inp.onkeydown = e => { if (e.key === 'Enter') send(); }; }
+  });
+}
 const seenAnn = id => { try { const v = +localStorage.getItem('dulife_ann') || 0; if (id > v) localStorage.setItem('dulife_ann', id); } catch { } };
 // on login: show announcements you missed, and join an assembly that is still on
 async function catchUp() {
-  try { const r = await net.api('announce'); let v = 0; try { v = +localStorage.getItem('dulife_ann') || 0; } catch { } const fresh = r.list.filter(a => a.id > v);
-    if (fresh.length) { const last = fresh[fresh.length - 1]; seenAnn(last.id); modal({ k: '📢 Announcements', t: fresh.length > 1 ? `${fresh.length} announcements while you were away` : 'From the DU Admin', h: fresh.map(a => `<p style="white-space:pre-line;border-left:3px solid var(--y);padding-left:10px">${esc(a.text)}<br><small style="color:#777">${new Date(a.ts).toLocaleString('en-NG', { weekday: 'short', hour: 'numeric', minute: '2-digit' })}</small></p>`).join('') }); }
+  try { const r = await net.api('announce'); let v = 0; try { v = +localStorage.getItem('dulife_ann') || 0; } catch { } const fresh = r.list.filter(a => a.id > v || (a.task && a.task.open && !a.task.done));
+    if (fresh.length) { const last = fresh[fresh.length - 1]; seenAnn(last.id); modal({ k: '📢 Announcements', t: fresh.length > 1 ? `${fresh.length} announcements for you` : 'From the DU Admin', h: fresh.map(annView).join(''), after: annWire }); }
   } catch { }
-  try { const r = await net.api('assembly'); if (r.on && !r.on.here) net.emit('notice', { kind: 'assembly', text: r.on.text, left: r.on.left, fine: r.on.fine }); } catch { }
+  try { const r = await net.api('assembly'); if (r.on && !r.on.here) net.emit('notice', { kind: 'assembly', text: r.on.text, left: r.on.left, fine: r.on.fine, reward: r.on.reward }); } catch { }
 }
 let assemblyOn = null; const assemblyNow = () => assemblyOn && performance.now() < assemblyOn.ends;
 function updateCta() {
@@ -626,6 +647,7 @@ const hooks = {
   sendHome: () => { const id = `room:${acct.hall}:${acct.room}`; if (sceneId !== id) goScene(id, { instant: true }); const b = inter?.hot.find(h => h.id === myBedSpot()); if (b) { playerPos.set(b.x, 0, b.z + 1.3); } },
   transcript,
   results: (rows, gpa, next) => showResults(rows, gpa, next),
+  quiz: spec => { const go = () => { if (busy || !$('#screen').hidden) return setTimeout(go, 500); openQuiz(spec); }; go(); },
   graduate: () => showGraduation(),
   match: (k, hour) => match(k, S.day, hour ?? S.hour, sim.epochDay()),
   later: f => setTimeout(f, 80),
@@ -735,6 +757,42 @@ function lotteryScreen() {
   requestAnimationFrame(() => requestAnimationFrame(() => $('#lc').classList.add('flip')));
   $('#lGo').onclick = () => { const st = freshState(acct, s.id); startGame(st, true); };
 }
+// a test with real questions: read a note first ('read'), a surprise test in a lecture ('pop') or the mid-semester test ('mid')
+function openQuiz(spec) {
+  const kind = spec.kind, note = kind === 'read' ? pickNote(acct.dept) : null, qs = note ? noteQs(note, spec.n || 4) : mixedQs(acct.dept, spec.n || 3);
+  const title = kind === 'read' ? `Reading test · ${note.c}` : kind === 'pop' ? `Surprise test! ${spec.course || ''}` : 'Mid-semester test';
+  let i = 0, right = 0, secs = 0, tm = null; sfx(kind === 'pop' ? 'bad' : 'tap');
+  const bar = () => `<div class="qbar"><i style="width:${Math.round(100 * i / qs.length)}%"></i></div>`;
+  const finish = () => {
+    clearInterval(tm); const msg = sim.quizDone(kind, right, qs.length, spec.course || '');
+    screen(`<div class="sheet quiz"><span class="kick">${esc(title)}</span><h2 style="font-size:clamp(30px,6vw,46px);margin:6px 0">${right} / ${qs.length}</h2>
+      <div class="qstars">${qs.map((_, k) => `<i class="${k < right ? 'on' : ''}">★</i>`).join('')}</div><p class="lead">${esc(msg)}</p><button class="btn" id="qDone" type="button" style="width:100%">Continue</button></div>`);
+    sfx(right === qs.length ? 'level' : right * 2 >= qs.length ? 'done' : 'bad');
+    $('#qDone').onclick = () => { hideScreen(); refresh(); save(); updateCta(); };
+  };
+  const ask = () => {
+    if (i >= qs.length) return finish();
+    const q = qs[i]; secs = kind === 'mid' ? 30 : 20;
+    screen(`<div class="sheet quiz"><span class="kick">${esc(title)} · question ${i + 1} of ${qs.length}</span>${bar()}<h2 class="qq">${esc(q.q)}</h2>
+      <div class="qopts">${q.o.map((o, k) => `<button class="qopt" type="button" data-k="${k}"><b>${'ABCD'[k]}</b>${esc(o)}</button>`).join('')}</div><p class="qtime">⏱ <span id="qT">${secs}</span>s</p></div>`);
+    let done = false;
+    const pick = k => {
+      if (done) return; done = true; clearInterval(tm); const ok = k === q.a; if (ok) right++;
+      document.querySelectorAll('.qopt').forEach(b => { const n = +b.dataset.k; b.disabled = true; if (n === q.a) b.classList.add('ok'); else if (n === k) b.classList.add('no'); });
+      $('.qtime').textContent = ok ? '✅ Correct!' : k < 0 ? `⏰ Time up. The answer was ${'ABCD'[q.a]}.` : `❌ The answer was ${'ABCD'[q.a]}.`; sfx(ok ? 'done' : 'bad');
+      setTimeout(() => { i++; ask(); }, ok ? 900 : 1700);
+    };
+    document.querySelectorAll('.qopt').forEach(b => b.onclick = () => pick(+b.dataset.k));
+    clearInterval(tm); tm = setInterval(() => { secs--; const t = $('#qT'); if (t) t.textContent = secs; if (secs <= 0) pick(-1); }, 1000);
+  };
+  if (note) {
+    screen(`<div class="sheet quiz"><span class="kick">${esc(note.c)} · read carefully</span><h2 style="margin:4px 0 10px">Course note</h2><p class="qnote">${esc(note.t)}</p>
+      <p class="mute" style="font-size:14px">When you are ready, the note goes away and you answer ${qs.length} questions on it.</p><button class="btn" id="qGo" type="button" style="width:100%">I have read it. Start the test</button></div>`);
+    const b = $('#qGo'); b.disabled = true; let w = 6; b.textContent = `Read it first… ${w}s`;
+    const iv = setInterval(() => { w--; if (w > 0) b.textContent = `Read it first… ${w}s`; else { clearInterval(iv); b.disabled = false; b.textContent = 'I have read it. Start the test'; } }, 1000);
+    b.onclick = () => { clearInterval(iv); ask(); };
+  } else screen(`<div class="sheet quiz"><span class="kick">${esc(title)}</span><h2 style="margin:4px 0 8px">${kind === 'pop' ? 'Books down! Surprise test.' : 'Mid-semester test'}</h2><p class="lead">${kind === 'pop' ? `The lecturer hands out a quick ${qs.length}-question test. Full marks earns a bonus mark on all your courses. Questions come from the course notes in the library.` : `${qs.length} questions, ${30} seconds each. Your answers set your test score out of 30 for every course.`}</p><button class="btn" id="qGo" type="button" style="width:100%">Start</button></div>`), $('#qGo').onclick = ask;
+}
 function showResults(rows, gpa, next) {
   screen(`<div class="sheet"><span class="kick">Results are out</span><h2 style="font-size:clamp(28px,5vw,40px);margin:4px 0">${S.level}L ${SEMS[S.sem]} semester</h2>
   <div class="gpa"><div><span>GPA</span><b>${gpa == null ? '—' : gpa.toFixed(2)}</b></div><div><span>CGPA</span><b>${sim.cg()}</b></div><div><span>Standing</span><b style="font-size:22px;line-height:1.3">${S.tu ? cls(sim.cgNum()) : '—'}</b></div></div>
@@ -757,7 +815,7 @@ function transcript() {
   modal({ k: 'Records office', t: 'Your transcript', h: rows ? `<div style="overflow-x:auto"><table class="res"><thead><tr><th>Semester</th><th class="n">GPA</th><th>Grades</th></tr></thead><tbody>${rows}</tbody></table></div><p><b>CGPA ${sim.cg()}</b> · ${cls(sim.cgNum())}</p>` : '<p>No results yet. Your first exams are in week 4.</p>' });
 }
 function copy(t) { const ok = () => toast('Copied. Paste it anywhere.', 'good'); try { navigator.clipboard.writeText(t).then(ok, () => modal({ t: 'Copy this', h: `<textarea readonly>${esc(t)}</textarea>` })); } catch { modal({ t: 'Copy this', h: `<textarea readonly>${esc(t)}</textarea>` }); } }
-const HOW = '<ul style="margin:0 0 14px;padding-left:20px;display:grid;gap:5px"><li>Move with WASD or the arrow keys (hold Shift to run), or tap the ground. On a tablet, use the joystick.</li><li>Drag to turn the camera, scroll or pinch to zoom. Walk up to a door and press E or tap Enter. Open the Map and tap Go to walk anywhere (long trips you jog).</li><li>The campus clock is the same for everyone and runs 4 times faster than real life: a campus day is 6 real hours, so mornings, lectures and chapel come round often. Activities take a few seconds; sleep, naps, baths and the toilet go on until the bar is full (tap Stop to finish early).</li><li>Inside, pick an action from the panel, or tap the white bubbles over things (your bed, the toilet, the stands) to see what you can do with them.</li><li>Keep clean: take your bath, use the toilet and wash your clothes in your room’s bathroom. If you smell, people keep their distance.</li><li>Keep Energy, Food, Vibes and Spirit up. Wear corporate to lectures and exams.</li><li>Attendance under 75% bars you from exams. The test is Friday of week 2; exams are week 4 at 9am.</li><li>Classes run on a timetable (see your Portal). Be seated before the lecturer starts: late students are marked down.</li><li>Chapel is compulsory on Friday, 12pm to 1:30pm. Sunday 8am service is optional.</li><li>Curfew is 10pm. Campus security patrols after that, and the porter writes late-comers in the late book. Phones are banned, but your DU Pad is allowed.</li><li>Eat cheap at the Dome, well at Onisasun, or like a big boy at Rehoboth. Stock up on soap, detergent and provisions at New Breed Supermarket.</li><li>Your Profile (tap your level badge) has daily and weekly challenges, your skills and the top students. Come back every day for your streak reward.</li><li>Open your Pad (P, or the yellow Pad button) for Messages, People, your DU Wallet, Buzz, Hustle, your Portal results and Settings.</li><li>Your allowance lands every Monday. Your DU Wallet gets a weekly credit you can send to friends or cash out. Open Hustle on your Pad for every way to make more money.</li><li>You can only enter your own hall. Men and women live in separate halls.</li><li>Tap other students to see their profile, add friends, message them, or (18+) ask them out. Standing close? Play football or basketball together, dance, gist or study together.</li><li>Skills (Hustle, Charisma, Dancing, Sports, Leadership, Tech) grow from 0 to 10 as you do related things. Check them in your Portal.</li><li>With the right skills you can run for SRC or your department’s excos in the Elections app. Every player gets one vote.</li><li>Inter-department matches are live all day: football on the hour, basketball at half past. Watch from the stands or the court bench.</li><li>Break rules too often and the Student Disciplinary Committee (SDC) will summon you to the Senate Building.</li></ul>';
+const HOW = '<ul style="margin:0 0 14px;padding-left:20px;display:grid;gap:5px"><li>Move with WASD or the arrow keys (hold Shift to run), or tap the ground. On a tablet, use the joystick.</li><li>Drag to turn the camera, scroll or pinch to zoom. Walk up to a door and press E or tap Enter. Open the Map and tap Go to walk anywhere (long trips you jog).</li><li>The campus clock is the same for everyone and runs 4 times faster than real life: a campus day is 6 real hours, so mornings, lectures and chapel come round often. Activities take a few seconds; sleep, naps, baths and the toilet go on until the bar is full (tap Stop to finish early).</li><li>Inside, pick an action from the panel, or tap the white bubbles over things (your bed, the toilet, the stands) to see what you can do with them.</li><li>Keep clean: take your bath, use the toilet and wash your clothes in your room’s bathroom. If you smell, people keep their distance.</li><li>Keep Energy, Food, Vibes and Spirit up. Wear corporate to lectures and exams.</li><li>Attendance under 75% bars you from exams. The test is Friday of week 2; exams are week 4 at 9am.</li><li>Classes run on a timetable (see your Portal). Be seated before the lecturer starts: late students are marked down.</li><li>Chapel is compulsory on Friday, 12pm to 1:30pm. Sunday 8am service is optional.</li><li>Curfew is 10pm. Campus security patrols after that, and the porter writes late-comers in the late book. Phones are banned, but your DU Pad is allowed.</li><li>Eat cheap at the Dome, well at Onisasun, or like a big boy at Rehoboth. Stock up on soap, detergent and provisions at New Breed Supermarket.</li><li>Your Profile (tap your level badge) has daily and weekly challenges, your skills and the top students. Come back every day for your streak reward.</li><li>Open your Pad (P, or the yellow Pad button) for Messages, People, your DU Wallet, Buzz, Hustle, your Portal results and Settings.</li><li>Your allowance lands every Monday. Top up your DU Wallet from your cash to send money to friends, or cash it out. You can do one hustle a campus day: open Hustle on your Pad to pick the best one. Read course notes in the library to pass surprise tests.</li><li>You can only enter your own hall. Men and women live in separate halls.</li><li>Tap other students to see their profile, add friends, message them, or (18+) ask them out. Standing close? Play football or basketball together, dance, gist or study together.</li><li>Skills (Hustle, Charisma, Dancing, Sports, Leadership, Tech) grow from 0 to 10 as you do related things. Check them in your Portal.</li><li>With the right skills you can run for SRC or your department’s excos in the Elections app. Every player gets one vote.</li><li>Inter-department matches are live all day: football on the hour, basketball at half past. Watch from the stands or the court bench.</li><li>Break rules too often and the Student Disciplinary Committee (SDC) will summon you to the Senate Building.</li></ul>';
 function menu() {
   openSheet(`<div class="shh"><div><b>Menu</b><small>DU Life</small></div><button class="x" data-shx type="button" aria-label="Close">✕</button></div>
   <div class="menu2"><button type="button" data-m="pad">📱 <span>Open my Pad<small>Messages, wallet, Buzz, elections</small></span></button><button type="button" data-m="me">🙂 <span>Me<small>Needs, goals, skills, people</small></span></button><button type="button" data-m="streak">🔥 <span>Streak and rewards<small>Daily chest and free spin</small></span></button><button type="button" data-m="map">🗺️ <span>Campus map<small>Walk anywhere</small></span></button>
@@ -1141,16 +1199,17 @@ net.on('post', () => pad.onPost());
 net.on('money', () => claimMoney());
 net.on('cash', m => {
   if (!S || (S.adjV || 0) >= m.v) return; S.money = Math.max(0, Math.round(S.money + m.d)); S.adjV = m.v; refresh(); save(true);
-  if (/glitch/.test(m.why || '')) modal({ k: 'Cash', t: 'Your cash was corrected', x: `${m.why} You now have ${naira(S.money)}.` });
+  if (/^Reward/.test(m.why || '')) { sfx('level'); if (/announcement|went to/.test(m.why)) sim.track('annwin'); modal({ k: '🎁 Reward', t: `+${naira(m.d)}`, x: m.why.replace(/^Reward: /, '').replace(/ \(\+₦[\d,]+\)$/, '') + '. It is in your cash now.' }); }
+  else if (/glitch/.test(m.why || '')) modal({ k: 'Cash', t: 'Your cash was corrected', x: `${m.why} You now have ${naira(S.money)}.` });
   else if (!/DU Wallet/.test(m.why || '')) toast(`${m.d > 0 ? '+' : '−'}${naira(Math.abs(m.d))} · ${m.why}`, m.d > 0 ? 'good' : 'bad');
 });
 net.on('notice', m => {
   const n = m.from?.name;
-  if (m.kind === 'announce') { sfx('done'); seenAnn(m.id); modal({ k: '📢 Announcement', t: 'From the DU Admin', h: `<p style="white-space:pre-line">${esc(m.text)}</p>` }); return; }
+  if (m.kind === 'announce') { sfx('done'); seenAnn(m.id); modal({ k: '📢 Announcement', t: m.task ? 'From the DU Admin · reward inside' : 'From the DU Admin', h: annView(m), after: annWire }); return; }
   if (m.kind === 'award') { sfx('level'); sim.feel('award', 'Campus Star', m.title, 20, 48); modal({ k: 'Weekly awards', t: m.title, x: `Congratulations! ₦${(+m.prize).toLocaleString()} has been added to your DU Wallet. Everyone on campus has been told.` }); refreshWallet(); refresh(); save(true); return; }
   if (m.kind === 'adminMoney') { sfx(m.amount > 0 ? 'coin' : 'bad'); modal({ k: 'From the DU Admin', t: m.amount > 0 ? `+₦${(+m.amount).toLocaleString()} for you` : `You were fined ₦${Math.abs(m.amount).toLocaleString()}`, x: `${m.reason}${m.amount < 0 ? ' It was taken from your cash straight away.' : ''}` }); refreshWallet(); return; }
   if (m.kind === 'assembly') { assemblyOn = { ends: performance.now() + m.left, text: m.text }; sfx('bad'); const aud = campus.doors.find(d => d.id === 'auditorium');
-    modal({ k: '📢 Emergency assembly', t: 'Come to the Auditorium now', x: `The DU admin has called everyone online to the Auditorium. You have ${Math.max(1, Math.round(m.left / 60000))} minute${m.left > 90000 ? 's' : ''}. Anyone who does not come will be summoned to the SDC${m.fine ? ` and fined ₦${(+m.fine).toLocaleString()}` : ''}.`, ch: [{ l: 'Go there now', f: () => { if (busy) { stopAct = true; queued = null; } setTimeout(() => aud && goTowards(aud), busy ? 400 : 0); } }, { l: 'Later' }] }); updateCta(); return; }
+    modal({ k: '📢 Emergency assembly', t: 'Come to the Auditorium now', x: `The DU admin has called everyone online to the Auditorium. You have ${Math.max(1, Math.round(m.left / 60000))} minute${m.left > 90000 ? 's' : ''}. Anyone who does not come will be summoned to the SDC${m.fine ? ` and fined ₦${(+m.fine).toLocaleString()}` : ''}.${m.reward ? ` Everyone who comes gets ₦${(+m.reward).toLocaleString()}.` : ''}`, ch: [{ l: 'Go there now', f: () => { if (busy) { stopAct = true; queued = null; } setTimeout(() => aud && goTowards(aud), busy ? 400 : 0); } }, { l: 'Later' }] }); updateCta(); return; }
   if (m.kind === 'assemblyIn') { sfx('done'); sim.award('assembly'); S.disc = Math.min(100, S.disc + 2); modal({ k: '📢 Assembly', t: 'You made it. The admin says:', h: `<p style="white-space:pre-line">${esc(m.text)}</p><p class="warnnote">You are marked present. Stay until it ends.</p>` }); save(); return; }
   if (m.kind === 'assemblyDone') { assemblyOn = null; S.rep += 2; sim.gainXP(40); toast('The assembly is over. +2 rep for showing up.', 'good'); refresh(); save(); updateCta(); return; }
   if (m.kind === 'assemblyMissed') { assemblyOn = null; S.disc -= 10; S.rep -= 3; sim.tidy(); modal({ k: '📢 Assembly', t: 'You missed the emergency assembly', x: `Discipline −10. You have been summoned to the SDC${m.fine ? ` and fined up to ₦${(+m.fine).toLocaleString()} from your DU Wallet` : ''}.` }); refreshWallet(); refresh(); save(true); updateCta(); return; }
@@ -1461,7 +1520,7 @@ async function boot() {
 }
 try { if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) navigator.serviceWorker.register('sw.js').catch(() => { }); } catch { }
 if (/debug/.test(location.search)) { window.__tl = []; window.__go = (id, h) => { if (h != null) window.__setHour(h); return goScene(id); }; window.__doors = () => campus.doors.map(d => ({ id: d.id, n: d.n, hall: d.hall, zone: !!d.zone })); window.__enter = id => enterDoor(campus.doors.find(d => d.id === id)); window.__tp = async id => { const d = campus.doors.find(x => x.id === id || x.n === id); if (sceneId !== 'campus') await goScene('campus', { door: d }); playerPos.set(d.x, 0, d.z); path = null; const zz = d.zone && ZONES.find(z => z.id === d.id); let fx = zz?.x, fz = zz?.z; if (zz) { const pts = Object.values(ZSPOTS).map(q => q.chipAt || q).filter(q => Math.abs(q.x - zz.x) < zz.w / 2 + 8 && Math.abs(q.z - zz.z) < zz.d / 2 + 8); if (pts.length) { fx = pts.reduce((a, q) => a + q.x, 0) / pts.length; fz = pts.reduce((a, q) => a + q.z, 0) / pts.length; } } playerRy = zz ? Math.atan2(fx - d.x, fz - d.z) : d.ry ?? 0; cam.yaw = cam.tYaw = playerRy + Math.PI; if (zz) { cam.pitch = cam.tPitch = 0.26; cam.dist = cam.tDist = 15; } refresh(); }; window.__game = () => ({ S, sim, acct, offline, sceneId, playing, busy }); window.__objs = () => objectsHere().map(o => { const at = o.h.chipAt || o.h; pv.set(at.x, (o.h.y || 0) + (inter ? 1.55 : 2.4), at.z).project(camera); return { key: o.key, d: Math.hypot(at.x - playerPos.x, at.z - playerPos.z).toFixed(1), sx: Math.round((pv.x + 1) / 2 * innerWidth), sy: Math.round((1 - pv.y) / 2 * innerHeight), z: pv.z.toFixed(3) }; }); }
-window.__profile = id => profile(id); window.__setHour = h => { const cur = hourOf(gameMs(Date.now() + clockOff)); clockOff += (h - cur) * 3600e3 / SPEED; S.lastTick = Date.now() + clockOff; S.lastDay = sim.epochDay(); sim.tick(); refresh(); }; window.__setDay = d => { S.semStart = sim.epochDay() - d + 1 - (S.dayShift || 0); sim.tick(); refresh(); }; window.__mv = () => Object.fromEntries(Object.entries(MV).map(([k, v]) => [k, { men: v.men.length, key: v.key }])); window.__pos = () => [playerPos.x, playerPos.z];
+window.__profile = id => profile(id); window.__setHour = h => { const g = gameMs(Date.now() + clockOff), cur = hourOf(g); clockOff = realMs(g + (h - cur) * 3600e3) - Date.now(); S.lastTick = Date.now() + clockOff; S.lastDay = sim.epochDay(); sim.tick(); refresh(); }; window.__setDay = d => { S.semStart = sim.epochDay() - d + 1 - (S.dayShift || 0); sim.tick(); refresh(); }; window.__mv = () => Object.fromEntries(Object.entries(MV).map(([k, v]) => [k, { men: v.men.length, key: v.key }])); window.__pos = () => [playerPos.x, playerPos.z];
 window.__walk = (x, z) => walkPath(x, z, false); window.__path = (x, z) => findPath(playerPos.x, playerPos.z, x, z) || findPath(playerPos.x, playerPos.z, x, z, 0.3) || findPath(playerPos.x, playerPos.z, x, z, 0.2); window.__cols = () => colliders; window.__tog = () => tog && { ...tog.s }; window.__match = k => gm(k); window.__remotes = () => [...remotes.values()].map(r => ({ id: r.d.id, x: r.x, z: r.z, a: r.a, title: r.d.title }));
 window.__dbg = () => ({ cam: camera.position.toArray().map(v => +v.toFixed(2)), p: playerPos.toArray(), scene: sceneId, inter: !!inter, kids: inter ? inter.group.children.length : 0, dist: cam.dist, yaw: cam.yaw, pitch: cam.pitch, outdoor: outdoor.visible });
 boot();

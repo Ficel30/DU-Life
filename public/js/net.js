@@ -1,4 +1,4 @@
-export const CLIENT_VER = 81; // must be at least the server's MIN_CLIENT
+export const CLIENT_VER = 82; // must be at least the server's MIN_CLIENT
 // Talks to the DU Life server. When no server answers (for example inside a preview), the game runs offline.
 const TKEY = 'dulife_token';
 const BASE = (typeof window !== 'undefined' && window.DU_API) || '';

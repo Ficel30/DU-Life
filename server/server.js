@@ -30,7 +30,7 @@ const cleanLook = (l, gender) => {
 process.on('unhandledRejection', e => console.error('Unhandled error:', e));
 // The DU Wallet is the ONLY money that can be sent to other players, and the server owns it.
 // It is credited only here (weekly stipend + money received), so a tampered client can never mint sendable money.
-const WALLET = { start: 5000, stipend: 10000, capWeeks: 12, min: 100, max: 500000, recvPerDay: 100000 };
+const WALLET = { start: 5000, stipend: 0, capWeeks: 12, min: 100, max: 500000, recvPerDay: 100000 };
 // New accounts cannot send money right away, so a sign-up farm cannot funnel starting balances into one account.
 const SEND_MIN_AGE_H = Math.max(0, +(process.env.TRANSFER_MIN_AGE_HOURS ?? 24));
 // Hide phone numbers in public chat and Buzz so students don't share contact details with strangers.
@@ -246,11 +246,7 @@ function readToken(t) { t = String(t || ''); const i = t.lastIndexOf('.'); if (i
 const titles = new Map(); // player id -> elected office, shown on their name tag
 const pub = u => ({ id: u.id, name: u.name, title: titles.get(u.id) || '', gender: u.gender, dept: u.dept, level: u.level, hall: u.hall, look: cleanLook(typeof u.look === 'string' ? JSON.parse(u.look || '{}') : u.look, u.gender) });
 const me = u => ({ ...pub(u), uname: u.uname, room: u.room, sdc: u.sdc || '', adult: ageFrom(u.dob) >= 18, wallet: Math.max(0, Math.floor(+u.wallet || 0)) });
-// Credits any whole weeks of stipend the player has not yet collected (capped), persists it, and returns the balance.
-async function settleWallet(u) {
-  const now = Date.now(), last = +u.wcredit || +u.created || now;
-  const weeks = Math.min(WALLET.capWeeks, Math.floor((now - last) / (7 * 864e5)));
-  if (weeks > 0) { const add = weeks * WALLET.stipend, wc = last + weeks * 7 * 864e5; await store.setWallet(u.id, (+u.wallet || 0) + add, wc); u.wallet = (+u.wallet || 0) + add; u.wcredit = wc; }
+async function settleWallet(u) { // no automatic weekly credit any more (Dec 2026): the wallet only holds what players put in or receive
   return Math.max(0, Math.floor(+u.wallet || 0));
 }
 const clean = (s, n) => String(s || '').replace(/[\u0000-\u001f<>]/g, '').trim().slice(0, n);
@@ -606,7 +602,7 @@ app.post('/api/admin/users/:id/recovery', admin(async (req, res) => {
      it already has (state.adjV), and the server applies any it is missing, so a change can never be lost or applied twice
    - cash may not grow faster than CASH_RATE per hour (allowance + honest hustling fit easily); anything more is cut back */
 const CASH_RATE = +process.env.CASH_RATE || 150000;
-const MIN_CLIENT = 81; // older games (unlimited freelance gigs) may not save; they are told to reload
+const MIN_CLIENT = 82; // older games (unlimited freelance gigs) may not save; they are told to reload
 function cashGuard(u, st) {
   if (!st || typeof st !== 'object') return { mg: u.mg || null };
   const adj = jp(u.cadj) || { v: 0, l: [] }, have = +st.adjV || 0, pend = adj.l.filter(x => x.v > have); let fix = null, plus = 0;
@@ -628,15 +624,15 @@ async function cashAdj(id, d, why) {
 }
 const lastAdjV = new Map();
 const cashOf = u => Math.max(0, Math.round(+(jp(u.state) || {}).money || 0));
-const START_ALLOW = { big: 60000, avg: 20000, pk: 18000, sch: 14000, hus: 9000 };
-const fairCash = u => { const st = jp(u.state) || {}, a = START_ALLOW[st.start] || 20000; return 2 * a + 30000; }; // starting money + one Monday allowance + honest hustling
-// one-time clean-up after the freelance-gig glitch (Dec 2026): bring inflated cash back to a fair amount
+// one-time compensation (Dec 2026): ₦50,000 to each of the 15 players whose cash was reset after the freelance-gig glitch
 setTimeout(async () => {
+  const K = process.env.COMP_KEY || 'comp-50k-1';
   try {
-    const K = process.env.MONEY_FIX_KEY || 'fix-money-2'; /* run 2: again after old versions were locked out */ if (await store.getKV(K)) return; await store.setKV(K, { started: Date.now() }); const done = [];
-    for (const u of await store.allUsers()) { const c = cashOf(u), f = fairCash(u); if (c > f) { await cashAdj(u.id, f - c, 'Money made through the freelance and hustle glitch was removed. Your cash is back to a fair amount.'); done.push({ id: u.id, name: u.name, from: c, to: f }); } }
-    await store.setKV(K, { at: Date.now(), done }); if (done.length) console.log(K + ':', done.length, 'accounts reset');
-  } catch (e) { console.error('fix-money-1', e); }
+    if (await store.getKV(K)) return; const f = await store.getKV('fix-money-1'); if (!f || !Array.isArray(f.done)) return;
+    await store.setKV(K, { started: Date.now() }); const done = [];
+    for (const d of f.done) if ((await withCash(d.id, () => cashAdj(d.id, 50000, 'Compensation from the DU admin: +₦50,000 after the money clean-up. Spend it well!'))) != null) done.push({ id: d.id, name: d.name });
+    await store.setKV(K, { at: Date.now(), done }); console.log(K + ':', done.length, 'players paid');
+  } catch (e) { console.error(K, e); }
 }, 4000).unref();
 
 /* ---- week tracking for the weekly awards (Lagos weeks start on Monday) ---- */
@@ -665,12 +661,42 @@ async function standings(w = weekNo()) {
   return { w, top, rich, neat };
 }
 const PRIZE = { top: 10000, rich: 5000, neat: 7000 };
-async function announce(text, from = 'DU Admin') {
-  const list = (await store.getKV('ann')) || []; const a = { id: Date.now(), text, from, ts: Date.now() }; list.push(a); await store.setKV('ann', list.slice(-20));
-  const str = JSON.stringify({ t: 'notice', kind: 'announce', text, from, id: a.id }); for (const c of clients.values()) if (c.ws.readyState === 1) c.ws.send(str);
-  try { await store.addPost(0, from, text); } catch { }
+/* announcements can carry a task with a reward: go to a place, or answer a question. The server checks and pays each player once. */
+const PLACES = { auditorium: 'University Auditorium', senate: 'Senate Building', library: 'University Library', fcas: 'Faculty of Computing & Applied Sciences', ict: 'ICT Centre', fasms: 'Faculty of Arts, Social & Management Sciences', fahs: 'Faculty of Allied Health Sciences', caf: 'University Cafeteria', clinic: 'Health Centre', dome: 'The Dome', nbs: 'New Breed Supermarket', onisasun: 'Onisasun', rehoboth: 'Rehoboth Restaurant' };
+let annList = null, annLock = Promise.resolve();
+const annGet = async () => annList || (annList = (await store.getKV('ann')) || []);
+const annSave = async l => { annList = l.slice(-20); await store.setKV('ann', annList); };
+const withAnn = fn => { const p = annLock.then(fn, fn); annLock = p.catch(() => { }); return p; };
+const norm = v => String(v || '').toLowerCase().normalize('NFKD').replace(/[^a-z0-9₦ ]/g, ' ').replace(/\s+/g, ' ').trim();
+const taskOpen = t => t && Date.now() < t.until && (!t.slots || t.winners.length < t.slots);
+const annPub = (a, uid) => ({ id: a.id, text: a.text, from: a.from, ts: a.ts, ...(a.task ? { task: { kind: a.task.kind, place: a.task.place, placeName: PLACES[a.task.place] || '', q: a.task.q || '', reward: a.task.reward, slots: a.task.slots, left: a.task.slots ? Math.max(0, a.task.slots - a.task.winners.length) : null, until: a.task.until, open: taskOpen(a.task), done: uid != null && a.task.winners.includes(uid) } } : {}) });
+async function announce(text, from = 'DU Admin', task = null) {
+  const a = { id: Date.now(), text, from, ts: Date.now(), ...(task ? { task: { ...task, winners: [] } } : {}) };
+  await withAnn(async () => { const l = await annGet(); l.push(a); await annSave(l); });
+  for (const c of clients.values()) send(c, { t: 'notice', kind: 'announce', ...annPub(a, c.id) });
+  let post = text; if (task) post += task.kind === 'go' ? `\n\n🎁 Go to the ${PLACES[task.place]} to win ₦${task.reward.toLocaleString()}${task.slots ? ` (first ${task.slots})` : ''}.` : `\n\n🎁 Answer correctly in the announcement to win ₦${task.reward.toLocaleString()}${task.slots ? ` (first ${task.slots})` : ''}: ${task.q}`;
+  try { await store.addPost(0, from, post); } catch { }
+  if (task?.kind === 'go') for (const c of clients.values()) if (c.scene === 'b:' + task.place) taskArrive(c).catch(() => { });
   return a;
 }
+// claim a task for player uid (check says whether they did it); pays the reward into their cash
+async function claimTask(uid, annId, check) {
+  const r = await withAnn(async () => {
+    const l = await annGet(), a = l.find(x => x.id === annId); if (!a || !a.task) return { error: 'That task is not on any more.' };
+    const t = a.task; if (t.winners.includes(uid)) return { error: 'You already got this reward.' };
+    if (!taskOpen(t)) return { error: t.slots && t.winners.length >= t.slots ? 'Too late: all the rewards have been won.' : 'This task has ended.' };
+    const c = check(t); if (c !== true) return { error: c || 'Not quite.' };
+    t.winners.push(uid); await annSave(l); return { a, t };
+  });
+  if (r.error) return r;
+  await withCash(uid, () => cashAdj(uid, r.t.reward, `Reward: ${r.t.kind === 'go' ? 'you went to the ' + PLACES[r.t.place] : 'you answered the announcement question'} (+₦${r.t.reward.toLocaleString()})`));
+  return { ok: true, reward: r.t.reward };
+}
+async function taskArrive(c) {
+  const l = await annGet(), place = c.scene.slice(2);
+  for (const a of l) if (a.task && a.task.kind === 'go' && a.task.place === place && taskOpen(a.task) && !a.task.winners.includes(c.id)) await claimTask(c.id, a.id, () => true);
+}
+const tries = new Map(); // "announcement:player" -> wrong answers
 async function runAwards(w) {
   const s = await standings(w), lines = [], won = [];
   for (const k of ['top', 'rich', 'neat']) {
@@ -687,7 +713,14 @@ async function runAwards(w) {
 // every 10 minutes: once a new week starts, award last week's winners
 setInterval(async () => { try { const cur = weekNo(); let last = await store.getKV('awardWeek'); if (last == null) { await store.setKV('awardWeek', cur - 1); return; } if (last < cur - 1) await runAwards(cur - 1); } catch (e) { console.error('awards', e); } }, 600e3).unref();
 app.get('/api/awards', auth(async (req, res) => res.json({ ...(await standings()), last: await store.getKV('lastAwards'), prize: PRIZE, ends: (weekNo() + 1) * 7 * 864e5 + 4 * 864e5 - 3600e3 })));
-app.get('/api/announce', auth(async (req, res) => { const l = ((await store.getKV('ann')) || []).filter(a => Date.now() - a.ts < 3 * 864e5); res.json({ list: l.slice(-5) }); }));
+app.get('/api/announce', auth(async (req, res) => { const l = (await annGet()).filter(a => Date.now() - a.ts < 3 * 864e5 || taskOpen(a.task)); res.json({ list: l.slice(-6).map(a => annPub(a, req.u.id)) }); }));
+app.post('/api/announce/:id/answer', auth(async (req, res) => {
+  const id = +req.params.id, key = id + ':' + req.u.id, n = tries.get(key) || 0, ans = norm(req.body?.answer);
+  if (!ans) return res.status(400).json({ error: 'Type your answer.' });
+  if (n >= 3) return res.status(400).json({ error: 'You have used your 3 tries for this question.' });
+  const r = await claimTask(req.u.id, id, t => t.kind !== 'quiz' ? 'This task is not a question.' : t.ans.includes(ans) ? true : (tries.set(key, n + 1), `Wrong answer. ${2 - n > 0 ? `${2 - n} ${2 - n === 1 ? 'try' : 'tries'} left.` : 'No tries left.'}`));
+  if (r.error) return res.status(400).json(r); res.json(r);
+}));
 
 /* ---- admin: player details, announcements, assembly, money, kick, awards ---- */
 app.get('/api/admin/users/:id/details', admin(async (req, res) => {
@@ -699,7 +732,24 @@ app.get('/api/admin/users/:id/details', admin(async (req, res) => {
       needs: Object.fromEntries(['energy', 'food', 'vibes', 'spirit', 'hygiene', 'clothes'].map(x => [x, Math.round(+st[x] || 0)])), skills: Object.fromEntries(sk), inv: st.inv || {}, streak: st.streak?.n || 0, offences: Array.isArray(st.off) ? st.off.length : 0, weekXp: k.w === weekNo() ? Math.round(k.xp - k.xp0) : 0 },
     social: { friends: rels.filter(r => r.kind === 'friend' && r.status === 'accepted').length, partner: !!rels.find(r => r.kind === 'date' && r.status === 'accepted'), reportsAgainst: reps.filter(r => r.target === u.id).length, reportsBy: reps.filter(r => r.src === u.id).length } });
 }));
-app.post('/api/admin/announce', admin(async (req, res) => { const text = clean(req.body?.text, 400); if (!text) return res.status(400).json({ error: 'Write the announcement.' }); await announce(text); res.json({ ok: true, msg: `Announcement sent to ${clients.size} online player${clients.size === 1 ? '' : 's'} and posted on Buzz.` }); }));
+app.post('/api/admin/announce', admin(async (req, res) => {
+  const b = req.body || {}, text = clean(b.text, 400); if (!text) return res.status(400).json({ error: 'Write the announcement.' });
+  let task = null; const kind = b.task?.kind;
+  if (kind === 'go' || kind === 'quiz') {
+    const t = b.task, reward = Math.round(+t.reward || 0), slots = Math.max(0, Math.min(500, Math.round(+t.slots || 0))), hours = Math.max(0.25, Math.min(72, +t.hours || 2));
+    if (!(reward >= 100 && reward <= 50000)) return res.status(400).json({ error: 'The reward must be between ₦100 and ₦50,000.' });
+    task = { kind, reward, slots, until: Date.now() + hours * 3600e3 };
+    if (kind === 'go') { if (!PLACES[t.place]) return res.status(400).json({ error: 'Choose a place.' }); task.place = t.place; }
+    else { const q = clean(t.q, 200), ans = String(t.ans || '').split(/[,\n|]/).map(norm).filter(Boolean).slice(0, 8); if (!q || !ans.length) return res.status(400).json({ error: 'Write the question and at least one right answer.' }); task.q = q; task.ans = ans; }
+  }
+  await announce(text, 'DU Admin', task);
+  res.json({ ok: true, msg: `Announcement sent to ${clients.size} online player${clients.size === 1 ? '' : 's'} and posted on Buzz.${task ? ` Reward: ₦${task.reward.toLocaleString()} ${task.slots ? 'for the first ' + task.slots : 'for everyone who does it'}.` : ''}` });
+}));
+app.get('/api/admin/announce', admin(async (req, res) => {
+  const l = (await annGet()).slice(-8).reverse(), ids = [...new Set(l.flatMap(a => a.task ? a.task.winners : []))], names = {};
+  for (const id of ids) { const u = await store.userById(id); if (u) names[id] = u.name; }
+  res.json({ list: l.map(a => ({ id: a.id, text: a.text, ts: a.ts, task: a.task ? { kind: a.task.kind, place: PLACES[a.task.place] || '', q: a.task.q || '', ans: a.task.ans || [], reward: a.task.reward, slots: a.task.slots, until: a.task.until, open: taskOpen(a.task), winners: a.task.winners.map(i => names[i] || '#' + i) } : null })), places: PLACES });
+}));
 app.post('/api/admin/users/:id/money', admin(async (req, res) => withCash(int(req.params.id), async () => {
   const u = await store.userById(req.params.id); if (!u) return res.status(404).json({ error: 'Player not found.' });
   const amt = Math.trunc(+req.body?.amount || 0), why = clean(req.body?.reason, 120) || (amt > 0 ? 'Reward from the DU admin' : 'Fine from the DU admin');
@@ -713,13 +763,8 @@ app.post('/api/admin/users/:id/money', admin(async (req, res) => withCash(int(re
 })));
 app.post('/api/admin/users/:id/kick', admin(async (req, res) => { const c = clients.get(int(req.params.id)); if (!c) return res.status(400).json({ error: 'That player is not online.' }); c.ws.close(4005, 'kicked'); res.json({ ok: true, msg: `${c.name} was disconnected.` }); }));
 app.get('/api/admin/money', admin(async (req, res) => {
-  const l = (await store.allUsers()).map(u => { const st = jp(u.state) || {}, cash = cashOf(u), wallet = Math.max(0, Math.floor(+u.wallet || 0)); return { id: u.id, name: u.name, uname: u.uname, bg: START_N[st.start] || '', cash, wallet, total: cash + wallet, fair: fairCash(u), tech: Math.min(10, Math.floor((+st.code || 0) / 10)), hustle: Math.min(10, Math.floor((+st.hustle || 0) / 10)), banned: !!u.banned, online: clients.has(u.id) }; }).sort((a, b) => b.total - a.total);
-  res.json({ users: l, totalCash: l.reduce((a, x) => a + x.cash, 0), totalWallet: l.reduce((a, x) => a + x.wallet, 0), fixes: [await store.getKV('fix-money-1'), await store.getKV('fix-money-2')].filter(f => f && f.done) });
-}));
-app.post('/api/admin/users/:id/normalize', admin(async (req, res) => {
-  const u = await store.userById(req.params.id); if (!u) return res.status(404).json({ error: 'Player not found.' });
-  const c = cashOf(u), f = fairCash(u); if (c <= f) return res.status(400).json({ error: `${u.name} has ₦${c.toLocaleString()}, which is already fair (up to ₦${f.toLocaleString()}).` });
-  await cashAdj(u.id, f - c, 'The admin brought your cash back to a fair amount.'); res.json({ ok: true, msg: `${u.name}'s cash went from ₦${c.toLocaleString()} to ₦${f.toLocaleString()}.` });
+  const l = (await store.allUsers()).map(u => { const st = jp(u.state) || {}, cash = cashOf(u), wallet = Math.max(0, Math.floor(+u.wallet || 0)); return { id: u.id, name: u.name, uname: u.uname, bg: START_N[st.start] || '', cash, wallet, total: cash + wallet, tech: Math.min(10, Math.floor((+st.code || 0) / 10)), hustle: Math.min(10, Math.floor((+st.hustle || 0) / 10)), banned: !!u.banned, online: clients.has(u.id) }; }).sort((a, b) => b.total - a.total);
+  res.json({ users: l, totalCash: l.reduce((a, x) => a + x.cash, 0), totalWallet: l.reduce((a, x) => a + x.wallet, 0) });
 }));
 app.get('/api/admin/awards', admin(async (req, res) => res.json({ ...(await standings()), last: await store.getKV('lastAwards'), prize: PRIZE })));
 app.post('/api/admin/awards/run', admin(async (req, res) => { const r = await runAwards(weekNo()); res.json({ ok: true, msg: r.lines.length ? 'Awards announced:\n' + r.lines.join('\n') : 'Nobody qualifies yet this week.' }); }));
@@ -729,7 +774,7 @@ function assemblyArrive(c) { if (!assembly || !assembly.targets.has(c.id) || ass
 async function endAssembly() {
   const a = assembly; if (!a) return; assembly = null; const absent = [];
   for (const id of a.targets) {
-    if (a.present.has(id)) { push(id, { t: 'notice', kind: 'assemblyDone' }); continue; }
+    if (a.present.has(id)) { push(id, { t: 'notice', kind: 'assemblyDone', reward: a.reward }); if (a.reward) await withCash(id, () => cashAdj(id, a.reward, `Reward: you came to the emergency assembly (+₦${a.reward.toLocaleString()})`)); continue; }
     const u = await store.userById(id); if (!u) continue; absent.push(u.name);
     if (a.fine) { const have = Math.max(0, Math.floor(+u.wallet || 0)), take = Math.min(have, a.fine); if (take) await store.debitWallet(id, take); }
     if (!u.sdc) await store.updateUser(id, { sdc: 'Did not come to the emergency assembly at the Auditorium' });
@@ -739,15 +784,15 @@ async function endAssembly() {
 }
 app.post('/api/admin/assembly', admin(async (req, res) => {
   if (assembly) return res.status(400).json({ error: 'An assembly is already on.' });
-  const text = clean(req.body?.text, 400), mins = Math.max(1, Math.min(15, Math.round(+req.body?.minutes || 5))), fine = Math.max(0, Math.min(5000, Math.round(+req.body?.fine || 0)));
+  const text = clean(req.body?.text, 400), mins = Math.max(1, Math.min(15, Math.round(+req.body?.minutes || 5))), fine = Math.max(0, Math.min(5000, Math.round(+req.body?.fine || 0))), reward = Math.max(0, Math.min(20000, Math.round(+req.body?.reward || 0)));
   if (!text) return res.status(400).json({ error: 'Write what the assembly is about.' });
-  const dur = +process.env.ASSEMBLY_MS || mins * 60e3, ends = Date.now() + dur; assembly = { text, ends, fine, targets: new Set(clients.keys()), present: new Set() };
-  for (const c of clients.values()) { if (c.scene === 'b:auditorium') assemblyArrive(c); else push(c.id, { t: 'notice', kind: 'assembly', text, ends, left: ends - Date.now(), fine }); }
+  const dur = +process.env.ASSEMBLY_MS || mins * 60e3, ends = Date.now() + dur; assembly = { text, ends, fine, reward, targets: new Set(clients.keys()), present: new Set() };
+  for (const c of clients.values()) { if (c.scene === 'b:auditorium') assemblyArrive(c); else push(c.id, { t: 'notice', kind: 'assembly', text, ends, left: ends - Date.now(), fine, reward }); }
   setTimeout(() => endAssembly().catch(e => console.error('assembly', e)), dur);
   res.json({ ok: true, msg: `${assembly.targets.size} online player${assembly.targets.size === 1 ? '' : 's'} called to the Auditorium. They have ${mins} minute${mins === 1 ? '' : 's'}.` });
 }));
-app.get('/api/admin/assembly', admin(async (req, res) => res.json({ on: assembly ? { text: assembly.text, ends: assembly.ends, called: assembly.targets.size, present: assembly.present.size, fine: assembly.fine } : null, last: lastAssembly })));
-app.get('/api/assembly', auth(async (req, res) => res.json({ on: assembly && assembly.targets.has(req.u.id) ? { text: assembly.text, ends: assembly.ends, left: assembly.ends - Date.now(), here: assembly.present.has(req.u.id), fine: assembly.fine } : null })));
+app.get('/api/admin/assembly', admin(async (req, res) => res.json({ on: assembly ? { text: assembly.text, ends: assembly.ends, called: assembly.targets.size, present: assembly.present.size, fine: assembly.fine, reward: assembly.reward } : null, last: lastAssembly })));
+app.get('/api/assembly', auth(async (req, res) => res.json({ on: assembly && assembly.targets.has(req.u.id) ? { text: assembly.text, ends: assembly.ends, left: assembly.ends - Date.now(), here: assembly.present.has(req.u.id), fine: assembly.fine, reward: assembly.reward } : null })));
 app.post('/api/admin/sdc', admin(async (req, res) => {
   const id = int(req.body?.id), reason = clean(req.body?.reason, 200); const u = await store.userById(id);
   if (!u) return res.status(404).json({ error: 'Player not found.' }); if (!reason) return res.status(400).json({ error: 'Write what the player did.' });
@@ -938,6 +983,7 @@ wss.on('connection', async (ws, req) => {
       if (sc.startsWith('lobby:') && sc !== `lobby:${c.hall}` && !passFor(c, pp[1])) return send(c, { t: 'notice', kind: 'text', text: 'You can only enter your own hall of residence.' });
       leave(c); c.scene = sc; c.x = xz(m.x); c.z = xz(m.z); c.ry = xz(m.ry);
       if (sc === 'b:auditorium') assemblyArrive(c);
+      if (sc.startsWith('b:')) taskArrive(c).catch(e => console.error('task', e));
       if (!scenes.has(sc)) scenes.set(sc, new Set()); const s = scenes.get(sc);
       send(c, { t: 'scene', scene: sc, players: [...s].map(i => clients.get(i)).filter(o => o && !c.blocks.has(o.id)).map(view) });
       s.add(c.id); toScene(sc, { t: 'p+', p: view(c) }, c.id);

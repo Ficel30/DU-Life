@@ -33,11 +33,22 @@ export const lvl = v => Math.min(10, Math.floor((+v || 0) / 10));
 // One campus clock for everyone, worked out from the real time, running SPEED times faster than real life:
 // a game day lasts 6 real hours, so mornings, lectures and chapel come round several times a day and
 // players who only play in the evening still get them. Every player (and the server) computes the same time.
-export const SPEED = 4;
+// Nights (10pm to 6am) run NIGHT times faster still, so a night lasts 30 real minutes and a whole campus day 4½ real hours.
+export const SPEED = 4, NIGHT = 16;
 const ANCHOR = Date.UTC(2026, 11, 6, 23); // Monday 7 December 2026, 00:00 in Lagos: game time and real time meet here
-export const gameMs = ms => ANCHOR + (ms - ANCHOR) * SPEED;
+const LAGOS = 3600e3, HR = 3600e3, DAYH = 864e5;
+const oldGame = ms => ANCHOR + (ms - ANCHOR) * SPEED; // the clock before fast nights
+const T0 = Date.UTC(2026, 11, 9, 15); // 4pm Lagos, 9 Dec 2026: fast nights start here, carrying on from the old clock without a jump
+const NR = HR / NIGHT, DR = HR / SPEED, CYCLE = 8 * NR + 16 * DR; // real ms per night hour, per day hour, per campus day
+const realInDay = h => h <= 6 ? h * NR : h <= 22 ? 6 * NR + (h - 6) * DR : 6 * NR + 16 * DR + (h - 22) * NR; // real ms from midnight to hour h
+const hourAtReal = r => r <= 6 * NR ? r / NR : r <= 6 * NR + 16 * DR ? 6 + (r - 6 * NR) / DR : 22 + (r - 6 * NR - 16 * DR) / NR;
+const G0 = oldGame(T0), D0 = G0 - (((G0 + LAGOS) % DAYH) + DAYH) % DAYH, R0 = realInDay((G0 - D0) / HR);
+export const gameMs = ms => { if (ms < T0) return oldGame(ms); const x = R0 + (ms - T0), k = Math.floor(x / CYCLE); return D0 + k * DAYH + hourAtReal(x - k * CYCLE) * HR; };
+// the real time at which the campus clock shows game time g (the reverse of gameMs)
+export const realMs = g => { if (g < G0) return ANCHOR + (g - ANCHOR) / SPEED; const k = Math.floor((g - D0) / DAYH); return T0 + k * CYCLE + realInDay((g - D0 - k * DAYH) / HR) - R0; };
+// how many game hours pass per real hour right now (4 by day, 16 at night)
+export const speedAt = ms => { const h = hourOf(gameMs(ms)); return h < 6 || h >= 22 ? NIGHT : SPEED; };
 // dayNum counts Lagos days since 1970 (of game time); Monday is 0 in rdow.
-const LAGOS = 3600e3;
 export const dayNum = ms => Math.floor((ms + LAGOS) / 864e5);
 export const rdow = n => (n + 3) % 7; // 1 Jan 1970 was a Thursday
 export const hourOf = ms => (((ms + LAGOS) % 864e5) + 864e5) % 864e5 / 3600e3;
@@ -61,26 +72,29 @@ export const MENUS = {
 export const INV = { soap: 'Bathing soap', det: 'Detergent', garri: 'Garri pack', cereal: 'Cornflakes and milk', noodles: 'Noodles', biscuit: 'Biscuits and juice' };
 // Daily challenges (3 a day) and weekly challenges (3 a week). k = what counts, n = how many.
 export const DCH = [
-  { id: 'lec2', t: 'Attend 2 lectures', k: 'lecture', n: 2, xp: 80, m: 1500, c: 'lec' }, { id: 'early', t: 'Be seated before a class starts', k: 'early', n: 1, xp: 60, m: 500, c: 'lec' },
-  { id: 'eat2', t: 'Eat 2 proper meals', k: 'eat', n: 2, xp: 40, m: 500 }, { id: 'dome', t: 'Eat at the Dome', k: 'dome', n: 1, xp: 40, m: 300 },
-  { id: 'oni', t: 'Eat at Onisasun', k: 'onisasun', n: 1, xp: 40, m: 300 }, { id: 'bath2', t: 'Take your bath twice', k: 'bath', n: 2, xp: 30, m: 300 },
-  { id: 'sport', t: 'Play a sport', k: 'sport', n: 1, xp: 50, m: 500 }, { id: 'dance', t: 'Dance 2 times', k: 'dance', n: 2, xp: 50, m: 500 },
-  { id: 'study', t: 'Study for 3 hours (library or desk)', k: 'studyh', n: 3, xp: 60, m: 500 }, { id: 'earn', t: 'Earn ₦3,000 from hustles', k: 'earn', n: 3000, xp: 70, m: 0 },
-  { id: 'tog', t: 'Do something together with another student', k: 'together', n: 1, xp: 90, m: 1500, c: 'online' }, { id: 'chat', t: 'Say something in campus chat', k: 'chat', n: 1, xp: 20, m: 200, c: 'online' },
-  { id: 'chapel', t: 'Attend chapel', k: 'chapel', n: 1, xp: 50, m: 500, c: 'chapel' }, { id: 'watch', t: 'Watch a live match', k: 'watch', n: 1, xp: 40, m: 300, c: 'match' },
-  { id: 'shop', t: 'Shop at New Breed Supermarket', k: 'shop', n: 1, xp: 30, m: 0 }, { id: 'wash', t: 'Wash your clothes', k: 'wash', n: 1, xp: 30, m: 300 },
-  { id: 'curfew', t: 'Be in your hall before 10pm', k: 'home', n: 1, xp: 40, m: 300 },
-  { id: 'photo3', t: 'Take 3 photos', k: 'photo', n: 3, xp: 40, m: 500 }, { id: 'tech', t: 'Attend a tech or photography class', k: 'techclass', n: 1, xp: 60, m: 800 },
-  { id: 'gems4', t: 'Find 4 gems in the daily gem hunt', k: 'gem', n: 4, xp: 50, m: 500 }
+  { id: 'lec2', t: 'Attend 2 lectures', k: 'lecture', n: 2, xp: 80, m: 800, c: 'lec' }, { id: 'early', t: 'Be seated before a class starts', k: 'early', n: 1, xp: 60, m: 200, c: 'lec' },
+  { id: 'eat2', t: 'Eat 2 proper meals', k: 'eat', n: 2, xp: 40, m: 200 }, { id: 'dome', t: 'Eat at the Dome', k: 'dome', n: 1, xp: 40, m: 200 },
+  { id: 'oni', t: 'Eat at Onisasun', k: 'onisasun', n: 1, xp: 40, m: 200 }, { id: 'bath2', t: 'Take your bath twice', k: 'bath', n: 2, xp: 30, m: 200 },
+  { id: 'sport', t: 'Play a sport', k: 'sport', n: 1, xp: 50, m: 200 }, { id: 'dance', t: 'Dance 2 times', k: 'dance', n: 2, xp: 50, m: 200 },
+  { id: 'study', t: 'Study for 3 hours (library or desk)', k: 'studyh', n: 3, xp: 60, m: 200 }, { id: 'earn', t: 'Earn ₦3,000 from hustles', k: 'earn', n: 3000, xp: 70, m: 0 },
+  { id: 'tog', t: 'Do something together with another student', k: 'together', n: 1, xp: 90, m: 800, c: 'online' }, { id: 'chat', t: 'Say something in campus chat', k: 'chat', n: 1, xp: 20, m: 100, c: 'online' },
+  { id: 'chapel', t: 'Attend chapel', k: 'chapel', n: 1, xp: 50, m: 200, c: 'chapel' }, { id: 'watch', t: 'Watch a live match', k: 'watch', n: 1, xp: 40, m: 200, c: 'match' },
+  { id: 'shop', t: 'Shop at New Breed Supermarket', k: 'shop', n: 1, xp: 30, m: 0 }, { id: 'wash', t: 'Wash your clothes', k: 'wash', n: 1, xp: 30, m: 200 },
+  { id: 'curfew', t: 'Be in your hall before 10pm', k: 'home', n: 1, xp: 40, m: 200 },
+  { id: 'photo3', t: 'Take 3 photos', k: 'photo', n: 3, xp: 40, m: 200 }, { id: 'tech', t: 'Attend a tech or photography class', k: 'techclass', n: 1, xp: 60, m: 400 },
+  { id: 'gems4', t: 'Find 4 gems in the daily gem hunt', k: 'gem', n: 4, xp: 50, m: 200 },
+  { id: 'quiz1', t: 'Pass a reading test in the library (3 of 4 or better)', k: 'quizpass', n: 1, xp: 70, m: 400 }, { id: 'ace', t: 'Get full marks in any test', k: 'ace', n: 1, xp: 100, m: 600 },
+  { id: 'quiz2', t: 'Take 2 tests (reading or surprise)', k: 'quiz', n: 2, xp: 60, m: 300 }, { id: 'front', t: 'Sit in front and ask questions in a lecture', k: 'front', n: 1, xp: 60, m: 400, c: 'lec' }
 ];
 export const WCH = [
-  { id: 'wlec', t: 'Attend 8 lectures this week', k: 'lecture', n: 8, xp: 250, m: 5000, c: 'lec' }, { id: 'wwin', t: 'Win a game against another student', k: 'win', n: 1, xp: 200, m: 3000, c: 'online' },
-  { id: 'wskill', t: 'Gain 2 skill levels', k: 'skillup', n: 2, xp: 200, m: 2000 }, { id: 'wsport', t: 'Play sports 4 times', k: 'sport', n: 4, xp: 150, m: 2000 },
-  { id: 'wfriend', t: 'Make a new friend', k: 'friend', n: 1, xp: 150, m: 2000, c: 'online' }, { id: 'wearn', t: 'Earn ₦15,000 from hustles', k: 'earn', n: 15000, xp: 250, m: 0 },
-  { id: 'wpost', t: 'Post on Buzz 2 times', k: 'post', n: 2, xp: 120, m: 1000, c: 'online' }, { id: 'wreh', t: 'Treat yourself at Rehoboth', k: 'rehoboth', n: 1, xp: 120, m: 0 },
-  { id: 'wtog', t: 'Do 3 activities with other students', k: 'together', n: 3, xp: 250, m: 3000, c: 'online' },
-  { id: 'wctf', t: 'Win the hacking challenge', k: 'ctf', n: 1, xp: 200, m: 2000 }, { id: 'wphoto', t: 'Earn from a photography gig', k: 'photogig', n: 1, xp: 150, m: 1500 },
-  { id: 'wclass', t: 'Attend 3 tech or photography classes', k: 'techclass', n: 3, xp: 200, m: 2500 }
+  { id: 'wlec', t: 'Attend 8 lectures this week', k: 'lecture', n: 8, xp: 250, m: 2500, c: 'lec' }, { id: 'wwin', t: 'Win a game against another student', k: 'win', n: 1, xp: 200, m: 1500, c: 'online' },
+  { id: 'wskill', t: 'Gain 2 skill levels', k: 'skillup', n: 2, xp: 200, m: 1000 }, { id: 'wsport', t: 'Play sports 4 times', k: 'sport', n: 4, xp: 150, m: 1000 },
+  { id: 'wfriend', t: 'Make a new friend', k: 'friend', n: 1, xp: 150, m: 1000, c: 'online' }, { id: 'wearn', t: 'Earn ₦15,000 from hustles', k: 'earn', n: 15000, xp: 250, m: 0 },
+  { id: 'wpost', t: 'Post on Buzz 2 times', k: 'post', n: 2, xp: 120, m: 500, c: 'online' }, { id: 'wreh', t: 'Treat yourself at Rehoboth', k: 'rehoboth', n: 1, xp: 120, m: 0 },
+  { id: 'wtog', t: 'Do 3 activities with other students', k: 'together', n: 3, xp: 250, m: 1500, c: 'online' },
+  { id: 'wctf', t: 'Win the hacking challenge', k: 'ctf', n: 1, xp: 200, m: 1000 }, { id: 'wphoto', t: 'Earn from a photography gig', k: 'photogig', n: 1, xp: 150, m: 800 },
+  { id: 'wclass', t: 'Attend 3 tech or photography classes', k: 'techclass', n: 3, xp: 200, m: 1200 },
+  { id: 'wquiz', t: 'Pass 5 tests this week', k: 'quizpass', n: 5, xp: 250, m: 1000 }, { id: 'wace', t: 'Get full marks in 3 tests', k: 'ace', n: 3, xp: 300, m: 1500 }, { id: 'wann', t: 'Win an admin announcement reward', k: 'annwin', n: 1, xp: 200, m: 0, c: 'online' }
 ];
 const SKK = SKILLS.map(x => x.k);
 const GP = { A: 5, B: 4, C: 3, D: 2, E: 1, F: 0 };
@@ -169,6 +183,7 @@ export function createSim(acct, S, hk) {
   function attend(cur) {
     const late = S.hourStart - cur.s; // when you walked in
     S.lecDone.push(cur.j); S.att = Math.min(30, S.att + 1); S.lecToday++; award('lecture'); track('lecture');
+    if (hk.quiz && S.popDay !== S.day && Math.random() < 0.35) { S.popDay = S.day; setTimeout(() => hk.quiz({ kind: 'pop', n: 3, course: cur.c.c }), 900); } // a surprise test, at most once a day
     if (late > 0.25) { S.rep -= 1; S.disc -= 1; note(`You walked into ${cur.c.c} ${Math.round(late * 60)} minutes late. The lecturer stopped and stared. Rep −1.`, 'bad'); }
     else if (late <= 0) track('early');
   }
@@ -228,7 +243,7 @@ export function createSim(acct, S, hk) {
         const late = S.hour - cur.s, wait = -late;
         const tg = wait > 0 ? `${cur.c.t}. Starts in ${mins(wait)}. Come back when the lecturer is in.` : late > 0.25 ? `${cur.c.t}. Class started ${Math.round(late * 60)} min ago. You will be marked late.` : `${cur.c.t}. Class is on now.`;
         a.push({ k: 'lecture', secs: 14, l: `Attend ${cur.c.c} (${clock(cur.s)} to ${clock(cur.e)})`, h: 2, spot: 'seat', pose: 'study', hot: S.hour >= cur.s - 1, tag: tg, req: () => lecReq(cur), e: { know: 4, energy: -6, food: -2 }, run: () => attend(cur) });
-        a.push({ k: 'lecture', secs: 16, l: `Sit in front and ask questions (${cur.c.c})`, h: 2, spot: 'front', pose: 'study', tag: 'More knowledge, +Rep. ' + tg, req: () => lecReq(cur) || (S.energy < 25 ? 'Too tired to be active.' : ''), e: { know: 5.5, rep: 2, charm: 1, lead: 1, energy: -9, food: -2 }, run: () => attend(cur) });
+        a.push({ k: 'lecture', secs: 16, l: `Sit in front and ask questions (${cur.c.c})`, h: 2, spot: 'front', pose: 'study', tag: 'More knowledge, +Rep. ' + tg, req: () => lecReq(cur) || (S.energy < 25 ? 'Too tired to be active.' : ''), e: { know: 5.5, rep: 2, charm: 1, lead: 1, energy: -9, food: -2 }, run: () => { track('front'); attend(cur); } });
       } else a.push({ l: 'Attend lecture', h: 2, spot: 'seat', pose: 'study', tag: '+Knowledge, counts for attendance', req: () => lecReq(null) });
       if (!inMyFaculty()) a.push({ l: 'Hang out in the faculty lobby', h: 0.5, spot: 'ada', pose: 'idle', tag: 'Meet students from other departments. +Vibes, +Charisma', req: () => S.hour < 7 || S.hour > 20 ? 'The building is locked.' : '', e: { vibes: 5, charm: 1.5, energy: -2 } });
       a.push({ l: 'Study in an empty classroom', h: 1, spot: 'seat', pose: 'study', tag: 'Quiet place to read. +Knowledge', req: () => S.hour < 7 || S.hour > 20 ? 'The building is locked.' : nextClass() && inMyFaculty() && S.hour >= nextClass().s - 0.1 && S.hour < nextClass().e ? 'A class is on. Attend it instead.' : S.energy < 15 ? 'Too tired to study.' : '', e: { know: 3, energy: -6, vibes: -2 } });
@@ -237,6 +252,7 @@ export function createSim(acct, S, hk) {
       return a;
     },
     library: () => [
+      { l: 'Read course notes, then take a reading test', secs: 3, h: 0.75, spot: 'study', pose: 'study', hot: readsLeft() > 0 && !(S.qz && S.qz.d === S.day), tag: `Read a short note, then answer 4 questions on it. Knowledge and XP for every right answer. ${readsLeft()} of 3 left today.`, req: () => readsLeft() <= 0 ? 'You have taken 3 reading tests today. Rest your brain and come back tomorrow.' : S.energy < 15 ? 'Too tired to read. Rest first.' : '', e: { energy: -4 }, run: () => hk.quiz && hk.quiz({ kind: 'read', n: 4 }) },
       { l: 'Study alone', h: 1.5, spot: 'study', pose: 'study', tag: '+Knowledge', e: { know: 6, energy: -10, vibes: -4 } },
       { l: 'Group study with Zara', h: 1.5, spot: 'group', pose: 'study', tag: '+Knowledge, +Vibes', e: { know: 4.5, vibes: 5, zara: 6, energy: -8 } },
       { l: 'Photocopy handouts', h: 0.2, spot: 'copy', pose: 'idle', cost: 600, tag: '+Knowledge, once a day', req: () => S.copyDay === S.day ? "You already have today's handouts." : '', e: { know: 3 }, run: () => S.copyDay = S.day },
@@ -247,7 +263,7 @@ export function createSim(acct, S, hk) {
       { k: 'chapel', secs: 14, l: dow() === 4 ? 'Attend compulsory chapel (12pm to 1:30pm)' : 'Attend chapel service', h: 1.5, spot: 'service', pose: 'sit', hot: svc() && !S.chapelToday, tag: 'Friday 12pm to 1:30pm is compulsory: missing it costs discipline. Sunday 8am service is optional.', req: () => svc() ? (S.chapelToday ? 'You already attended today.' : '') : dow() === 4 && S.hour < 11.5 ? 'Chapel starts at 12pm. Doors open at 11:30.' : 'No service right now. Compulsory chapel is Friday 12pm to 1:30pm.', e: { spirit: 20, vibes: 4, disc: 2 }, run: () => { const late = dow() === 4 && S.hourStart > 12.25; S.chapelToday = true; feel('chapel', 'Blessed', 'Chapel lifted your spirit.', 8, 6); if (S.start === 'pk') S.rep += 3; if (late) { S.disc -= 2; note('You came in late to chapel. The chaplain saw you. Discipline −2.', 'bad'); } } },
       { l: 'Choir practice', h: 1.5, spot: 'choir', pose: 'dance', tag: '+Spirit, +Rep, closer to Kemi', req: () => S.hour < 16 || S.hour > 19 ? 'Practice is from 4pm to 7pm.' : '', e: { spirit: 10, rep: 3, kemi: 7, vibes: 6, energy: -6, charm: 1.5, dance: 1 } },
       { g: 'Dance crew', l: 'Rehearse with the DU dance crew', h: 1.5, spot: 'choir', pose: 'dance', hot: [0, 2, 4].includes(dow()) && S.hour >= 16 && S.hour <= 19, tag: `+Dancing, +Vibes. Mon, Wed and Fri, 4pm to 7pm. You are level ${lvl(S.dance)}.`, req: () => ![0, 2, 4].includes(dow()) ? 'Rehearsals are on Monday, Wednesday and Friday.' : S.hour < 16 || S.hour > 19 ? 'Rehearsal is from 4pm to 7pm.' : S.energy < 25 ? 'Too tired to dance.' : '', e: { dance: 5, vibes: 8, rep: 1, energy: -14, hygiene: -12 } },
-      { g: 'Dance crew', l: 'Perform at Saturday talent night', h: 2, spot: 'service', pose: 'dance', earn: '₦5,000+', hot: dow() === 5 && S.hour >= 18, tag: `Needs Dancing level 3. Saturdays, 6pm to 10pm. You are level ${lvl(S.dance)}.`, req: () => lvl(S.dance) < 3 ? 'You need Dancing level 3. Rehearse with the crew first.' : dow() !== 5 ? 'Talent night is on Saturday.' : S.hour < 18 || S.hour > 22 ? 'Talent night runs from 6pm to 10pm.' : S.perfWeek === wkKey() ? 'You already performed this week.' : '', e: { rep: 5, vibes: 15, charm: 2, dance: 1.5, energy: -12 }, run: () => { S.perfWeek = wkKey(); const pay = 3000 + Math.round(S.dance * 40 / 500) * 500; S.money += pay; txLog('Talent night', pay); note(`The crowd went wild. You earned ${naira(pay)}.`, 'good'); } },
+      { g: 'Dance crew', l: 'Perform at Saturday talent night', h: 2, hus: 1, spot: 'service', pose: 'dance', earn: '₦5,000+', hot: dow() === 5 && S.hour >= 18, tag: `Needs Dancing level 3. Saturdays, 6pm to 10pm. You are level ${lvl(S.dance)}.`, req: () => lvl(S.dance) < 3 ? 'You need Dancing level 3. Rehearse with the crew first.' : dow() !== 5 ? 'Talent night is on Saturday.' : S.hour < 18 || S.hour > 22 ? 'Talent night runs from 6pm to 10pm.' : S.perfWeek === wkKey() ? 'You already performed this week.' : '', e: { rep: 5, vibes: 15, charm: 2, dance: 1.5, energy: -12 }, run: () => { S.perfWeek = wkKey(); const pay = 3000 + Math.round(S.dance * 40 / 500) * 500; S.money += pay; txLog('Talent night', pay); note(`The crowd went wild. You earned ${naira(pay)}.`, 'good'); } },
       { l: 'Quiet prayer', h: 0.3, spot: 'pray', pose: 'sit', tag: '+Spirit. You stay calmer in exams.', e: { spirit: 13 } },
       { l: 'See the chaplain', h: 0.5, spot: 'chaplain', pose: 'idle', tag: '+Discipline, once a week', req: () => S.counsel === wkKey() ? 'You saw the chaplain this week.' : '', e: { disc: 6, spirit: 6, vibes: 3 }, run: () => S.counsel = wkKey() }
     ],
@@ -334,7 +350,7 @@ export function createSim(acct, S, hk) {
   }
   function reqOf(a) {
     const r = a.req ? a.req() : ''; if (r) return r;
-    if (a.earn && !a.gig && (S.hdone || {})[a.l] === S.day) return 'You already did this today. Come back tomorrow.';
+    if (a.hus && S.hdone && S.hdone._d === S.day && Object.keys(S.hdone).length > 1) return `One hustle a day. You already did "${Object.keys(S.hdone).find(k => k !== '_d')}" today. Come back tomorrow.`;
     if (a.cost && S.money < a.cost) return 'Not enough money.';
     return '';
   }
@@ -342,7 +358,7 @@ export function createSim(acct, S, hk) {
   const SNAP = ['know', 'energy', 'food', 'vibes', 'spirit', 'hygiene', 'clothes', 'money', 'rep', 'code', 'hustle', 'disc', 'fyp', 'dance', 'charm', 'sport', 'lead', 'photo'];
   function doAct(a) {
     const before = {}; SNAP.forEach(k => before[k] = S[k]);
-    if (a.earn && !a.gig) { S.hdone = S.hdone && S.hdone._d === S.day ? S.hdone : { _d: S.day }; S.hdone[a.l] = S.day; } // each paid hustle once a campus day
+    if (a.hus) { S.hdone = { _d: S.day }; S.hdone[a.l] = S.day; } // only one hustle a campus day, whichever it is
     if (a.id === 'myroom' || a.id === 'outfit' || a.id === 'visit') { a.run(); return null; }
     if (a.id === 'bath') feel('bath', 'Fresh and Clean', 'Nothing beats a cold bucket bath.', 6, 3);
     S.hourStart = S.hour; S.money -= a.cost || 0; if (a.use) S.inv[a.use] = Math.max(0, (S.inv[a.use] || 0) - 1); applyE(a.e); a.run && a.run(); tidy();
@@ -538,7 +554,23 @@ export function createSim(acct, S, hk) {
     else { const ok = Math.random() < 0.2 + lvl(S.charm) * 0.07; S.charm += 1; if (ok) note('You sweet-talked the porter. He let you in with a warning.', 'good'); else { S.disc -= 6; offence('Came back after curfew', 1); note('The porter did not buy your story. Discipline −6.', 'bad'); } }
     tidy(); hk.changed();
   }
-  function writeTest() { const k = S.know / 100, e = S.energy / 100; S.test = Math.round(clamp(k * 0.9 + e * 0.1 + rnd(-0.08, 0.1), 0.05, 1) * 30); note(`Test written. You think you scored about ${S.test}/30.`, S.test >= 18 ? 'good' : 'bad'); }
+  function writeTest() { const k = S.know / 100, e = S.energy / 100; S.test = Math.round(clamp(k * 0.9 + e * 0.1 + rnd(-0.08, 0.1), 0.05, 1) * 30); if (hk.quiz) { hk.quiz({ kind: 'mid', n: 6 }); return; } note(`Test written. You think you scored about ${S.test}/30.`, S.test >= 18 ? 'good' : 'bad'); }
+  // tests with real questions: 'pop' (surprise test in a lecture), 'read' (read a note in the library, then answer), 'mid' (mid-semester test)
+  const readsLeft = () => 3 - (S.qz && S.qz.d === S.day ? S.qz.n : 0);
+  function quizDone(kind, right, total, course = '') {
+    const all = right === total, half = right * 2 >= total; track('quiz'); if (half) track('quizpass'); if (all) track('ace');
+    S.qstat = S.qstat || { n: 0, r: 0, t: 0 }; S.qstat.n++; S.qstat.r += right; S.qstat.t += total;
+    if (kind === 'mid') { S.test = Math.round(30 * (0.75 * right / total + 0.25 * clamp(S.know) / 100)); gainXP(30 + right * 15); note(`Mid-semester test: ${right}/${total} correct. Your test score is ${S.test}/30.`, S.test >= 18 ? 'good' : 'bad'); return `Your test score: ${S.test}/30 (it counts for every course).`; }
+    if (kind === 'pop') {
+      S.know += right * 1.5; gainXP(right * 15);
+      if (all) { S.rep += 2; S.caBonus = Math.min(6, (S.caBonus || 0) + 1); note(`Full marks in the surprise ${course} test! The lecturer called your name. Rep +2, +1 mark on every course (${S.caBonus}/6).`, 'good'); return `Full marks! +1 bonus mark on all your courses (${S.caBonus} of 6). Rep +2.`; }
+      if (!right) { S.rep -= 1; note(`You scored 0 in the surprise ${course} test. The lecturer was not impressed. Rep −1.`, 'bad'); return 'Zero. Read your notes in the library before the next one. Rep −1.'; }
+      note(`Surprise ${course} test: ${right}/${total}.`, half ? 'good' : 'bad'); return `${right} of ${total}. Get them all right next time for a bonus mark.`;
+    }
+    S.qz = S.qz && S.qz.d === S.day ? S.qz : { d: S.day, n: 0 }; S.qz.n++; S.know += right * 2; gainXP(right * 20);
+    if (all) { S.rep += 1; note(`Reading test: full marks! Knowledge +${right * 2}, rep +1.`, 'good'); return `Full marks! Knowledge +${right * 2}, rep +1.`; }
+    note(`Reading test: ${right}/${total}. Knowledge +${right * 2}.`, half ? 'good' : 'bad'); return `${right} of ${total}. Knowledge +${right * 2}.${half ? '' : ' Read more slowly next time.'}`;
+  }
   function writeExam(i) {
     const c = courses()[i]; if (!S.barCalc) bar(true);
     if (S.barred.includes(i)) { S.exam[i] = 0; hk.modal({ k: 'Barred', t: `You can't write ${c.c}`, x: 'Your attendance was under 75%. The invigilator checked the list and sent you out.' }); return; }
@@ -608,7 +640,7 @@ export function createSim(acct, S, hk) {
     const cs = courses(); let rows = [], qp = 0, u = 0, gpa = null;
     if (!S.barCalc) bar(true);
     if (isSiwes()) { const sc = Math.round(clamp(28 + S.siwes * 4.6, 0, 96)); rows = [{ ...cs[0], test: '—', exam: '—', sc }]; }
-    else rows = cs.map((c, i) => S.barred.includes(i) ? { ...c, test: S.test || 0, exam: 'Barred', sc: 0 } : { ...c, test: S.test || 0, exam: S.exam[i] ?? deferred(), sc: Math.min(100, (S.test || 0) + (S.exam[i] ?? deferred())) });
+    else rows = cs.map((c, i) => S.barred.includes(i) ? { ...c, test: S.test || 0, exam: 'Barred', sc: 0 } : { ...c, test: S.test || 0, exam: S.exam[i] ?? deferred(), sc: Math.min(100, (S.test || 0) + (S.exam[i] ?? deferred()) + (S.caBonus || 0)) });
     rows.forEach(r => { r.g = grade(r.sc); qp += GP[r.g] * r.u; u += r.u; });
     if (u) { gpa = qp / u; S.tq += qp; S.tu += u; S.hist.push({ l: S.level, s: S.sem, g: +gpa.toFixed(2), r: rows.map(r => [r.c, r.sc, r.g]) }); }
     if (gpa != null && gpa >= 4.5) award('first');
@@ -621,7 +653,7 @@ export function createSim(acct, S, hk) {
     else if (S.sem === 1) { S.sem = 2; if (S.level === 300) msgs.push('This Omega semester is SIWES. Work shifts at the ICT Centre on weekdays.'); }
     else { S.sem = 1; S.level += 100; msgs.push(`Welcome to ${S.level} level.` + (S.level === 400 ? ' Final year! Start your project in the library early.' : '')); }
     { const n = dayNum(gNow()); S.semStart = n - rdow(n); S.dayShift = 0; S.lastDay = n; S.semEnding = false; S.missed = []; S.onl = []; computeDay(n); }
-    Object.assign(S, { know: 8 + (S.start === 'sch' ? 10 : 0), att: 0, held: 0, lecToday: 0, lecDone: [], test: null, exam: [], barred: [], barCalc: false, expo: false, siwes: 0, siwesDay: 0, energy: 100, food: 85, vibes: Math.max(S.vibes, 70), noLec: false, nepa: false, chapelToday: false, curfewHit: false, sick: false });
+    Object.assign(S, { know: 8 + (S.start === 'sch' ? 10 : 0), att: 0, held: 0, lecToday: 0, lecDone: [], test: null, caBonus: 0, exam: [], barred: [], barCalc: false, expo: false, siwes: 0, siwesDay: 0, energy: 100, food: 85, vibes: Math.max(S.vibes, 70), noLec: false, nepa: false, chapelToday: false, curfewHit: false, sick: false });
     S.money += allow(); txLog('Weekly allowance', allow()); msgs.unshift(`Break at home: you ate well and slept well. Allowance +${naira(allow())}.`);
     note(`New semester: ${S.level}L ${SEMS[S.sem]} semester.`);
     hk.sendHome(); hk.changed();
@@ -650,5 +682,5 @@ export function createSim(acct, S, hk) {
     if (/ICT/.test(h)) return { id: 'ict' }; if (/Health/.test(h)) return { id: 'clinic' }; if (/Dome/.test(h)) return { id: 'dome' }; if (/Auditorium/.test(h)) return { id: 'auditorium' }; if (/room|wardrobe|corporate|bath|toilet|clothes/.test(h)) return { hall: true };
     return null;
   }
-  return { S, ACTS, tick, npcSteal, hack, gate, photoTaken, feel, feelings, mood, chest, spin, spinReady, SPIN, together, summon, hearing, offence, txLog, todayClasses, nextClass, orderAct, claim, track, ensureChal, login, gainXP, lateEntry, epochDay: () => dayNum(gNow()), gNow, deposit, withdraw, lectureDay, testDay, examDay, svc, reqOf, doAct, passTime, walked, sleep, phase, courses, week, dow, cg, cgNum, cls, attRate, isSiwes, spill, hint, target, persona, note, award, tidy, allow, fac };
+  return { S, ACTS, tick, quizDone, readsLeft, npcSteal, hack, gate, photoTaken, feel, feelings, mood, chest, spin, spinReady, SPIN, together, summon, hearing, offence, txLog, todayClasses, nextClass, orderAct, claim, track, ensureChal, login, gainXP, lateEntry, epochDay: () => dayNum(gNow()), gNow, deposit, withdraw, lectureDay, testDay, examDay, svc, reqOf, doAct, passTime, walked, sleep, phase, courses, week, dow, cg, cgNum, cls, attRate, isSiwes, spill, hint, target, persona, note, award, tidy, allow, fac };
 }
