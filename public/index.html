@@ -507,13 +507,35 @@ table.res{width:100%;border-collapse:collapse;font-size:15px;margin:8px 0}
 @media (max-width:900px){#hudC{max-width:calc(100% - 200px)}.time .row1{gap:8px;font-size:13px}.time .on{display:none}#hudL{width:220px}#chat{width:260px}}
 @media (max-width:560px){#hudC{max-width:calc(100% - 120px);left:auto;right:130px;transform:none}.time .sub{display:none}.time .md{display:none}#hudTL{top:64px}#hudL{width:200px;padding:8px}#hudL .need em{display:none}.chip2 small{display:none}#cta{bottom:auto;top:auto;bottom:calc(46vh + 10px);font-size:14px;padding:9px 16px}}
 #chat{bottom:206px}#hudL{top:auto}
-@media (max-width:560px){
- #hudC,.placeon #hudC{top:max(8px,env(safe-area-inset-top));bottom:auto;left:8px;right:8px;width:auto;max-width:none;transform:none;display:flex;flex-direction:column;align-items:center}
- .time{border-radius:18px;padding:6px 12px;max-width:100%}.time .row1{font-size:12.5px;gap:7px}.time .row1 i{height:14px}.time .md{display:inline}.time .on,.time .sub{display:none}
- #hint{font-size:12px;padding:5px 10px;border-radius:12px;margin-top:6px;box-shadow:0 3px 0 var(--yd)}
- #mini{display:none}#hudR{top:96px;right:8px;width:auto}#hudTL{top:96px;left:8px}
- #hudL{display:none}
+#screen{background:radial-gradient(1200px 600px at 50% -10%,rgba(255,194,46,.18),transparent 60%),linear-gradient(180deg,rgba(8,30,20,.35),rgba(8,30,20,.65))}
+#screen>.sheet{border:0;border-radius:28px;box-shadow:0 24px 70px rgba(0,0,0,.38),0 0 0 1px rgba(255,255,255,.6) inset}
+#screen>.sheet .lead{color:#55665d;font-size:16px}
+#screen>.sheet [type=submit]{width:100%;font-size:19px;padding:13px}
+.feats{display:flex;flex-wrap:wrap;gap:6px;margin:-4px 0 16px}.feats span{background:#f1f5ee;border:1px solid #e3eadf;border-radius:999px;padding:5px 11px;font:700 12.5px/1.2 'Nunito',system-ui,sans-serif;color:#2f4a3c}
+/* phones and tablets (up to 860px): top bar full width at the top, buttons under it, nothing stretches */
+@media (max-width:860px){
+ #hudC,.placeon #hudC{top:max(8px,env(safe-area-inset-top));bottom:auto;left:8px;right:8px;width:auto;max-width:none;height:auto;transform:none;display:flex;flex-direction:column;align-items:center}
+ .time,.placeon .time{border-radius:18px;padding:6px 14px;max-width:100%;height:auto}.time .row1{gap:8px}.time .md{display:inline}
+ #hint,.placeon #hint{font-size:12.5px;padding:5px 12px;border-radius:12px;margin-top:6px;max-width:100%;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+ #hudR{top:104px;right:8px;width:auto}#hudTL{top:104px;left:8px}
+ #hudL{top:auto;bottom:166px;left:14px}.placeon #hudL{display:none}
  #cta{left:auto;right:10px;transform:none;bottom:calc(46vh + 12px);font-size:14px;padding:9px 16px}
+ body:not(.placeon) #cta{bottom:24px}
+}
+@media (max-width:560px){
+ .time{padding:6px 12px}.time .row1{font-size:12.5px;gap:7px}.time .row1 i{height:14px}.time .on,.time .sub{display:none}
+ #hint,.placeon #hint{font-size:12px;padding:5px 10px}
+ #mini{display:none}#hudR{top:96px}#hudTL{top:96px}
+ #hudL{display:none}
+}
+/* wide touch screens: keep the needs card clear of the joystick */
+@media (min-width:861px){.touch #hudL{bottom:166px}}
+@media (max-height:560px){.touch #hudL .needs{display:none}.touch #hudL{bottom:166px}}
+/* phones held sideways and other short screens: no minimap, compact top bar, a taller place card */
+@media (max-height:560px) and (min-width:861px){
+ #mini{display:none}#place{top:142px}
+ .time{padding:5px 14px}.time .sub{display:none}
+ #hint{font-size:12.5px;padding:5px 12px;max-width:440px;display:-webkit-box;-webkit-line-clamp:1;-webkit-box-orient:vertical;overflow:hidden}
 }
 #sheet .av{display:grid;place-items:center;border-radius:16px;font:800 15px 'Baloo 2';color:#1d1a16;flex:none;width:42px;height:42px;position:relative}#sheet .shh .av{width:52px;height:52px;font-size:18px}#sheet .av.on::after{content:'';position:absolute;right:-2px;bottom:-2px;width:12px;height:12px;border-radius:50%;background:#2fbf71;border:2px solid #fff}
 #sheet .menu2{gap:6px;margin:10px 0}#sheet .menu2 button{background:#f4f6f2;padding:12px 14px}#sheet .menu2 button:hover{background:#e9eee6}#sheet .menu2 button:disabled{opacity:.55;cursor:default}

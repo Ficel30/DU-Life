@@ -337,10 +337,11 @@ function orderMenu(a) {
     } }, { l: 'Cancel' }],
     after: () => { const b = $('#ordB'); b.innerHTML = body(); b.onclick = e => { const p = e.target.closest('[data-p]'), m = e.target.closest('[data-m]'); if (p) q[+p.dataset.p] = Math.min(9, q[+p.dataset.p] + 1); else if (m) q[+m.dataset.m] = Math.max(0, q[+m.dataset.m] - 1); else return; sfx('pop'); b.innerHTML = body(); }; } });
 }
-let queued = null;
+let queued = null, curAct = null;
 async function runAction(a) {
-  if (busy && !tog && $('#modal').hidden) { queued = a; toast(`Next: ${a.l}`); return; }
+  if (busy && !tog && $('#modal').hidden) { if (a.l === curAct?.l || a.l === queued?.l) return; queued = a; toast(`Next: ${a.l}`); return; } // a double tap never runs (or pays for) the same thing twice
   if (busy || !$('#modal').hidden) return;
+  curAct = a;
   const why = sim.reqOf(a); if (why) { toast(why); return; }
   if (a.order) { orderMenu(a); return; }
   if (a.game) { const sc = await grabGame(a.game === 'shop' ? 'Eyes on the cameras…' : 'Tobi is distracted…', a.game === 'shop' ? 'The security guard is pacing. Pick your moment.' : 'He is on his phone. Grab a spoonful at the right moment.'); if (sc == null) return; const r = sim.npcSteal(a.game, sc); sfx(r.ok ? 'coin' : 'bad'); (r.ok ? toast : t => modal({ k: 'Caught', t: 'Busted!', x: t }))(r.msg, r.ok ? 'good' : 'bad'); refresh(); save(true); return; }
@@ -621,6 +622,7 @@ function authScreen(tab = 'login') {
   const on = !offline;
   screen(`<div class="sheet"><h1 class="logo">DU <span>Life</span></h1>
   <p class="lead">${on ? 'The 3D campus life game for DU students. Live with your real roommates, meet coursemates and make it to convocation.' : 'Offline preview. Explore the 3D campus and play solo. Accounts, roommates, chat and dating work when the game runs on its server.'}</p>
+  <div class="feats" aria-hidden="true"><span>🎓 Classes and exams</span><span>🍛 Dome, Onisasun, Rehoboth</span><span>⚽ Live matches</span><span>💬 Real friends</span><span>🔥 Daily rewards</span></div>
   ${on ? `<div class="tabs"><button type="button" data-tab="login" aria-pressed="${tab === 'login'}">Log in</button><button type="button" data-tab="signup" aria-pressed="${tab === 'signup'}">Create account</button></div>` : ''}
   <form id="af">${on && tab === 'login' ? `<div class="grid2"><div class="f"><label for="aU">Username</label><input id="aU" autocomplete="username" required></div><div class="f"><label for="aP">Password</label><input id="aP" type="password" autocomplete="current-password" required></div></div>
   <div class="row"><button class="btn" type="submit">Log in</button><button class="linkb" type="button" id="aForgot">Forgot password?</button></div>` : signupFields(on)}
@@ -727,9 +729,6 @@ function menu() {
     b.querySelectorAll('[data-v]').forEach(x => x.onclick = () => { setView(x.dataset.v); menu(); });
     b.querySelectorAll('[data-m]').forEach(x => x.onclick = () => { const m = x.dataset.m; closeSheet(); ({ pad: () => pad.open(), me: () => meSheet(), streak: () => streakSheet(), map: () => bigMap(), photo: () => takePhoto(), turn: () => { cam.tYaw += Math.PI / 2; }, keys: () => modal({ k: 'Help', t: 'Keyboard shortcuts', h: '<p>WASD or arrows: walk (Shift to run) · E: enter or leave · M: map · P: Pad · U: Me · V: camera view · Enter: chat · Esc: close</p>' }), how: () => modal({ k: 'Guide', t: 'How to play', h: HOW }), set: () => meSheet('settings'), out: () => logout() })[m](); });
   });
-}
-function menuOld() {
-  modal({ k: 'Menu', t: 'Paused', ch: [{ l: 'Resume' }, { l: 'Open my Pad', f: () => pad.open() }, { l: 'How to play', f: () => modal({ k: 'Guide', t: 'How to play', h: HOW }) }, { l: 'Settings', f: () => pad.open('set') }, { l: offline ? 'Start a new life' : 'Log out', cls: 'red', f: logout }] });
 }
 let dip = null; addEventListener('beforeinstallprompt', e => { e.preventDefault(); dip = e; });
 function install() { if (dip) { dip.prompt(); dip.userChoice.finally(() => dip = null); return; } modal({ k: 'Install', t: 'Install DU Life', h: '<p>Laptop (Chrome or Edge): click the install icon at the right of the address bar.</p><p>iPad: tap Share, then Add to Home Screen. Android: browser menu, Install app.</p>' }); }
@@ -1349,7 +1348,7 @@ async function startGame(state, fresh) {
   if (!offline) { const pollOn = () => net.api('health').then(r => { onlineN = r.online; updateTop(); }, () => { }); pollOn(); clearInterval(window.__onl); window.__onl = setInterval(pollOn, 60000); net.api('gems').then(r => { gemFound = r.found; }, () => { }); }
   if (preview) { scene.remove(preview.root); preview.dispose(); preview = null; }
   hideScreen(); makePlayer(); playing = true; mode = 'play';
-  $('#hud').hidden = false; $('#chat').hidden = touch; $('#joy').hidden = !touch;
+  $('#hud').hidden = false; $('#chat').hidden = touch; $('#joy').hidden = !touch; document.body.classList.toggle('touch', touch);
   if (!offline) { net.connect(); await loadSocial(); claimMoney(); claimItems(); setTimeout(showOffers, 2500); }
   const id = `room:${acct.hall}:${acct.room}`;
   await goScene(id, { instant: true });
@@ -1383,7 +1382,7 @@ async function boot() {
   authScreen(net.token || (() => { try { return localStorage.getItem('dulife_known'); } catch { return null; } })() ? 'login' : 'signup');
 }
 try { if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) navigator.serviceWorker.register('sw.js').catch(() => { }); } catch { }
-if (/debug/.test(location.search)) { window.__tl = []; window.__go = (id, h) => { if (h != null) S.hour = h; return goScene(id); }; window.__enter = id => enterDoor(campus.doors.find(d => d.id === id)); window.__tp = async id => { const d = campus.doors.find(x => x.id === id || x.n === id); if (sceneId !== 'campus') await goScene('campus', { door: d }); playerPos.set(d.x, 0, d.z); path = null; const zz = d.zone && ZONES.find(z => z.id === d.id); let fx = zz?.x, fz = zz?.z; if (zz) { const pts = Object.values(ZSPOTS).map(q => q.chipAt || q).filter(q => Math.abs(q.x - zz.x) < zz.w / 2 + 8 && Math.abs(q.z - zz.z) < zz.d / 2 + 8); if (pts.length) { fx = pts.reduce((a, q) => a + q.x, 0) / pts.length; fz = pts.reduce((a, q) => a + q.z, 0) / pts.length; } } playerRy = zz ? Math.atan2(fx - d.x, fz - d.z) : d.ry ?? 0; cam.yaw = cam.tYaw = playerRy + Math.PI; if (zz) { cam.pitch = cam.tPitch = 0.26; cam.dist = cam.tDist = 15; } refresh(); }; window.__game = () => ({ S, sim, acct, offline, sceneId, playing, busy }); window.__objs = () => objectsHere().map(o => { const at = o.h.chipAt || o.h; pv.set(at.x, (o.h.y || 0) + (inter ? 1.55 : 2.4), at.z).project(camera); return { key: o.key, d: Math.hypot(at.x - playerPos.x, at.z - playerPos.z).toFixed(1), sx: Math.round((pv.x + 1) / 2 * innerWidth), sy: Math.round((1 - pv.y) / 2 * innerHeight), z: pv.z.toFixed(3) }; }); }
+if (/debug/.test(location.search)) { window.__tl = []; window.__go = (id, h) => { if (h != null) window.__setHour(h); return goScene(id); }; window.__doors = () => campus.doors.map(d => ({ id: d.id, n: d.n, hall: d.hall, zone: !!d.zone })); window.__enter = id => enterDoor(campus.doors.find(d => d.id === id)); window.__tp = async id => { const d = campus.doors.find(x => x.id === id || x.n === id); if (sceneId !== 'campus') await goScene('campus', { door: d }); playerPos.set(d.x, 0, d.z); path = null; const zz = d.zone && ZONES.find(z => z.id === d.id); let fx = zz?.x, fz = zz?.z; if (zz) { const pts = Object.values(ZSPOTS).map(q => q.chipAt || q).filter(q => Math.abs(q.x - zz.x) < zz.w / 2 + 8 && Math.abs(q.z - zz.z) < zz.d / 2 + 8); if (pts.length) { fx = pts.reduce((a, q) => a + q.x, 0) / pts.length; fz = pts.reduce((a, q) => a + q.z, 0) / pts.length; } } playerRy = zz ? Math.atan2(fx - d.x, fz - d.z) : d.ry ?? 0; cam.yaw = cam.tYaw = playerRy + Math.PI; if (zz) { cam.pitch = cam.tPitch = 0.26; cam.dist = cam.tDist = 15; } refresh(); }; window.__game = () => ({ S, sim, acct, offline, sceneId, playing, busy }); window.__objs = () => objectsHere().map(o => { const at = o.h.chipAt || o.h; pv.set(at.x, (o.h.y || 0) + (inter ? 1.55 : 2.4), at.z).project(camera); return { key: o.key, d: Math.hypot(at.x - playerPos.x, at.z - playerPos.z).toFixed(1), sx: Math.round((pv.x + 1) / 2 * innerWidth), sy: Math.round((1 - pv.y) / 2 * innerHeight), z: pv.z.toFixed(3) }; }); }
 window.__profile = id => profile(id); window.__setHour = h => { const cur = hourOf(gameMs(Date.now() + clockOff)); clockOff += (h - cur) * 3600e3 / SPEED; S.lastTick = Date.now() + clockOff; S.lastDay = sim.epochDay(); sim.tick(); refresh(); }; window.__setDay = d => { S.semStart = sim.epochDay() - d + 1 - (S.dayShift || 0); sim.tick(); refresh(); }; window.__mv = () => Object.fromEntries(Object.entries(MV).map(([k, v]) => [k, { men: v.men.length, key: v.key }])); window.__pos = () => [playerPos.x, playerPos.z];
 window.__walk = (x, z) => walkPath(x, z, false); window.__path = (x, z) => findPath(playerPos.x, playerPos.z, x, z) || findPath(playerPos.x, playerPos.z, x, z, 0.3) || findPath(playerPos.x, playerPos.z, x, z, 0.2); window.__cols = () => colliders; window.__tog = () => tog && { ...tog.s }; window.__match = k => gm(k); window.__remotes = () => [...remotes.values()].map(r => ({ id: r.d.id, x: r.x, z: r.z, a: r.a, title: r.d.title }));
 window.__dbg = () => ({ cam: camera.position.toArray().map(v => +v.toFixed(2)), p: playerPos.toArray(), scene: sceneId, inter: !!inter, kids: inter ? inter.group.children.length : 0, dist: cam.dist, yaw: cam.yaw, pitch: cam.pitch, outdoor: outdoor.visible });

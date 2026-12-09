@@ -118,7 +118,7 @@ export function buildCampus(halls) {
   const bowl = new THREE.Mesh(new THREE.CylinderGeometry(2, 1.2, 0.5, 24), stone); bowl.position.y = 3.2; bowl.castShadow = true; fnt.add(bowl);
   const jet = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.22, 1.6, 10), new THREE.MeshStandardMaterial({ color: '#d8f3ff', transparent: true, opacity: 0.6, roughness: 0.1 }));
   jet.position.y = 4.2; fnt.add(jet);
-  const NDROP = 72, drops = new THREE.InstancedMesh(new THREE.SphereGeometry(0.09, 6, 4), new THREE.MeshStandardMaterial({ color: '#e6f7ff', transparent: true, opacity: 0.8, roughness: 0.1 }), NDROP);
+  const NDROP = 72, drops = new THREE.InstancedMesh(new THREE.SphereGeometry(0.055, 10, 8), new THREE.MeshStandardMaterial({ color: '#dff4ff', emissive: '#9fdcff', emissiveIntensity: 0.25, transparent: true, opacity: 0.55, roughness: 0.05, depthWrite: false }), NDROP);
   fnt.add(drops); const dO = new THREE.Object3D();
   root.add(fnt); colliders.push({ minX: -6.6, maxX: 6.6, minZ: 0.4, maxZ: 13.6 });
   movers.push(t => {
